@@ -3,7 +3,7 @@
     pipe = TrashPandaPipeline.from_pretrained(StableDiffusion3Pipeline, "sd3-medium/", variant="fp16")
     image = pipe("a raccoon").images[0]
 
-The result is an instance of a subclass of `PipelineClass` (same name, same `isinstance` answers), so everything else of the
+The result is an instance of a subclass of `PipelineClass` (same name, same `isinstance` answers), so that everything else of the
 pipeline works as it does. Its large components (the models that its `model_cpu_offload_seq` names) are placeholders built
 from their configs with no weights in memory: each one loads when the pipeline first calls it and is given back when the
 next one starts, and all are given back when the call ends. See Stages. The small parts (tokenizers, the scheduler, the
