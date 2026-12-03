@@ -24,8 +24,15 @@ planned. Nothing here is promised or scheduled.
 
 ## Compatibility
 
-* `diffusers` pipelines: build the large components with `stream_load` and hand them to the pipeline class, so
-  `from_pretrained` does not load everything into RAM first.
+* **The library's own renaming when a checkpoint is loaded.** The `diffusers` wrapper is built
+  (`TrashPandaPipeline`, see [running a diffusers pipeline](../guides/diffusers.md)). What is left is the names. A file
+  saved by an older version of a library can name its layers differently from the model the installed version builds:
+  `transformers` 5 dropped the `text_model.` level of CLIP, and SDXL's first text encoder is still saved with it. The
+  library's own loader translates these names, and trash-panda does not use that loader. Today a leading prefix that
+  differs is handled and anything else stops with a "model tensors were not found" error. The planned step is to ask the
+  library for the translation of each model (`transformers` has `get_model_conversion_mapping(model)`), apply it to the
+  names in the file, and check before loading that every model weight is paired once with a tensor of the same shape.
+  Transforms that fuse or split tensors cannot be done by renaming, so such a model would be reported, not loaded.
 * **A `from_pretrained`-style helper for `transformers` models**: find the weight files, build on the meta device with
   real buffers, plan, load and install the hooks in one call. Buffers that are not in the checkpoint (rotary tables,
   position ids) would be ignored instead of failing, and `model.dtype`, `model.device` and `model.to(...)` would behave on

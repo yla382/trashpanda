@@ -14,6 +14,25 @@ What trash-panda does not do yet, and what is out of scope for now.
 * int8 / 4-bit formats (fp8 and ordinary float dtypes only)
 * LoRA/LoKr adapters, multi-GPU, model definitions
 
+## Diffusers pipelines
+
+`TrashPandaPipeline` (see [running a diffusers pipeline](../guides/diffusers.md)) stages the components of a pipeline
+that are single forward passes: text encoders, the denoiser and the VAE. It has these limits:
+
+* **Pipelines that generate text with a component.** Some pipelines call `generate()` on a text model (for example
+  `flux2`, `ltx2`, `glm_image`, `longcat_image`, `qwenimage_layered`, `kandinsky6`, and `ernie_image` when `use_pe` is
+  on, which is the default). `generate()` runs the model many times inside one call and uses its cache, which the
+  staging does not handle yet
+* **A component used twice** in one call is loaded again for the second use
+* **ControlNet and other components nested inside a component** are not staged
+* **Pipelines without a `model_cpu_offload_seq`** need `order=`, because the order of the components comes from it
+* **`pipe.to(...)` and `enable_model_cpu_offload()` / `enable_sequential_cpu_offload()`** are not supported on a staged
+  pipeline: the first moves only the components that are not staged, and the other two raise an error
+* **Weights must be safetensors**, in the layout of a `from_pretrained` folder (one file or shards with an index, with
+  or without a variant such as `fp16`)
+* **Tied weights are rebuilt by the diffusers wrapper**, not by the core: `stream_load()` fills one name of a tied pair
+  and `release()` breaks the tie, so a model used outside the wrapper has to tie them again
+
 ## Planned, but not prioritized yet
 
 The current direction is sequential model chaining: each model of a pipeline is loaded, run and released before the

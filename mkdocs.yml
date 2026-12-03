@@ -88,6 +88,7 @@ nav:
   - Guides:
       - Running a stage: guides/running-a-stage.md
       - Running a pipeline: guides/running-a-pipeline.md
+      - Running a diffusers pipeline: guides/diffusers.md
       - Storage dtype: guides/storage-dtype.md
       - Command line: guides/command-line.md
   - Reference:
@@ -96,6 +97,7 @@ nav:
       - Planning: reference/planning.md
       - Loading: reference/loading.md
       - Hooks and handles: reference/handles.md
+      - Diffusers pipelines: reference/diffusers.md
       - Command line: reference/cli.md
       - Settings: reference/settings.md
   - Design:

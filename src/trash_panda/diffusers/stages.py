@@ -1,0 +1,219 @@
+"""Running the components of a pipeline one at a time, each loading when it is first called.
+
+A pipeline calls its models in its own order (a text encoder, a denoiser, a VAE), and nothing in it says when one is done.
+Here every component is a placeholder: the real model class, built inside `empty_weights()`, so its parameters are on the
+meta device. Its `forward`, `encode` and `decode` are wrapped. The first call of a component loads it (a stage of a
+Coordinator: plan, load, hooks) and gives back the one that was loaded before it, which is the rule that diffusers' own
+model offloading follows: a model is done when the next one starts.
+
+    stages = Stages({"text_encoder": Component(te, te_path), "transformer": Component(dit, dit_path)})
+    with stages:
+        embeds = te(tokens)         # loads the text encoder
+        latents = dit(embeds)       # gives the text encoder back, loads the transformer
+                                    # leaving the block gives the transformer back
+
+The model objects stay the same ones the pipeline holds: only their weights come and go. Between stages their parameters
+are on the meta device again, and their kept buffers (see buffers_to_keep()) are put back when they load again."""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
+
+import torch
+import torch.nn as nn
+
+from ..offload import Coordinator, Step
+from .meta import buffers_to_keep, place_buffers, restore_buffers, save_buffers, tie_parameters, tied_parameters
+
+METHODS = ("forward", "encode", "decode")           # the entry points of a model that a pipeline calls
+
+
+@dataclass
+class Component:
+    """One model of a pipeline: the placeholder, built inside empty_weights(), and where its weights are.
+
+    `path` is a weight file or an index json (see find_weights()), `key_map` the one that stream_load() takes. `methods`
+    are the methods that start the component's stage when they are called: by default `forward`, `encode` and `decode`,
+    those that the module has. `options` are the arguments of stage() for this component: those of plan() such as
+    `resident_blocks` or `max_vram`, `skip_prefixes`, `overlap`."""
+
+    module: nn.Module
+    path: Union[str, Path]
+    key_map: Any = None
+    methods: Optional[Tuple[str, ...]] = None
+    options: Dict[str, Any] = field(default_factory=dict)
+
+
+class _Placed:
+    """What diffusers finds in `_hf_hook` of a component to know where its inputs go (`execution_device`). It has no
+    `pre_forward`, so that the hook of diffusers' own `@apply_forward_hook`, which calls it, does nothing here."""
+
+    def __init__(self, device: torch.device) -> None:
+        self.execution_device = device
+
+
+class Stages:
+    """The components of a pipeline, run one at a time in stages. Use it in a `with` block, or call close() when the
+    run is over: the component that is loaded then gives its memory back.
+
+    `components` maps a name to its Component, in the order the pipeline runs them: while a component runs, the next one
+    is prepared (see Coordinator). `ram_preload` and `vram_preload` are the flags of Coordinator.stage(). `device` is
+    where the components run (default: CUDA if there is one). A call to a component made outside a `with` block opens the
+    stages as well, and they stay open until close().
+
+    Only one component runs at a time. A component called while another is running (a ControlNet inside a transformer)
+    raises a RuntimeError, because loading it would give back the model that is running."""
+
+    def __init__(self, components: Mapping[str, Component], *, ram_preload: bool = True, vram_preload: bool = True,
+                 device: Union[None, str, torch.device] = None) -> None:
+        if not components:
+            raise ValueError("Stages needs at least one component")
+        self.components: Dict[str, Component] = dict(components)
+        for name, component in self.components.items():
+            if isinstance(component.module.__dict__.get("_hf_hook"), _Placed):
+                raise ValueError(f"the component {name!r} is staged by another Stages already: detach() that one first")
+        self.device = torch.device(device) if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.plans: Dict[str, Any] = {}                    # the plan of each component, from its latest stage
+        self._flags = dict(ram_preload=ram_preload, vram_preload=vram_preload)
+        self._kept: Dict[str, list] = {}                   # buffers the checkpoint has nothing for, by component
+        self._saved: Dict[str, Dict[str, torch.Tensor]] = {}
+        self._ties: Dict[str, list] = {}                   # names that share one parameter (tied weights), by component
+        self._wrapped: Dict[str, Tuple[str, ...]] = {}
+        steps = []
+        for name, component in self.components.items():
+            kept = buffers_to_keep(component.module, component.path, component.key_map)
+            self._kept[name] = kept
+            self._saved[name] = save_buffers(component.module, kept)
+            self._ties[name] = tied_parameters(component.module)
+            options = dict(component.options)
+            options["skip_prefixes"] = tuple(options.get("skip_prefixes", ())) + tuple(kept)
+            if component.key_map is not None:
+                options.setdefault("key_map", component.key_map)
+            steps.append(Step(name, self._builder(name), component.path, **options))
+        self.coordinator = Coordinator(*steps)
+        self._opened = False
+        self._stage = None                                 # the stage that is open: the context manager of co.stage()
+        self._active: Optional[str] = None                 # the component that is loaded
+        self._running: Optional[str] = None                # the component whose method is running
+        self._depth = 0
+        for name, component in self.components.items():
+            self._wrap(name, component)
+
+    # -- the placeholders
+
+    def _builder(self, name: str):
+        """What a Step calls to get the model: the placeholder itself, with its kept buffers back (release() took them)."""
+        component = self.components[name]
+
+        def build():
+            restore_buffers(component.module, self._saved[name])
+            tie_parameters(component.module, self._ties[name])          # release() broke the ties: the load needs them
+            return component.module
+
+        return build
+
+    def _wrap(self, name: str, component: Component) -> None:
+        module = component.module
+        names = component.methods
+        if names is None:
+            names = tuple(m for m in METHODS if callable(getattr(module, m, None)))
+        for method in names:
+            setattr(module, method, self._gated(name, getattr(module, method)))
+        module._hf_hook = _Placed(self.device)
+        self._wrapped[name] = tuple(names)
+
+    def _gated(self, name: str, inner):
+        @functools.wraps(inner)
+        def gated(*args, **kwargs):
+            self._begin(name)
+            try:
+                return inner(*args, **kwargs)
+            finally:
+                self._end()
+
+        return gated
+
+    def detach(self) -> None:
+        """Give the components back as they were: close the stages and take the wrappers and `_hf_hook` off."""
+        self.close()
+        for name, methods in self._wrapped.items():
+            module = self.components[name].module
+            for method in methods:
+                module.__dict__.pop(method, None)
+            if isinstance(module.__dict__.get("_hf_hook"), _Placed):
+                del module.__dict__["_hf_hook"]
+        self._wrapped = {}
+
+    # -- the stages
+
+    @property
+    def active(self) -> Optional[str]:
+        """The name of the component that is loaded, or None."""
+        return self._active
+
+    def _begin(self, name: str) -> None:
+        if self._running is not None and self._running != name:
+            raise RuntimeError(f"{name!r} was called while {self._running!r} was running. Components that run inside each "
+                               "other cannot be staged: loading one would give back the model that is running")
+        self.activate(name)
+        self._running = name
+        self._depth += 1
+
+    def _end(self) -> None:
+        self._depth -= 1
+        if self._depth == 0:
+            self._running = None
+
+    def _open(self) -> None:
+        if not self._opened:
+            self.coordinator.__enter__()
+            self._opened = True
+
+    def activate(self, name: str) -> None:
+        """Load component `name` if it is not the one that is loaded, giving back the one that was."""
+        if name not in self.components:
+            raise KeyError(f"no component named {name!r}; they are {list(self.components)}")
+        if self._active == name:
+            return
+        if self._running is not None:
+            raise RuntimeError(f"cannot load {name!r} while {self._running!r} is running")
+        self._leave()
+        self._open()
+        stage = self.coordinator.stage(name, **self._flags)
+        model, plan, _handle = stage.__enter__()
+        self._stage, self._active = stage, name
+        self.plans[name] = plan
+        try:
+            if model is not self.components[name].module:
+                raise RuntimeError(f"the stage of {name!r} gave another model than its placeholder")
+            place_buffers(model, self._kept[name], self.device)
+            tie_parameters(model, self._ties[name])                  # stream_load() fills one name of a tied weight only
+        except BaseException:
+            self._leave()
+            raise
+
+    def _leave(self, error=(None, None, None)) -> None:
+        stage, self._stage, self._active = self._stage, None, None
+        if stage is not None:
+            stage.__exit__(*error)
+
+    def close(self, error=(None, None, None)) -> None:
+        """Give back the component that is loaded and close the stages. Safe to call twice; the stages open again at the
+        next call of a component."""
+        try:
+            self._leave(error)
+        finally:
+            if self._opened:
+                self._opened = False
+                self.coordinator.__exit__(*error)
+
+    def __enter__(self) -> "Stages":
+        self._open()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self.close((exc_type, exc, tb))
+        return False

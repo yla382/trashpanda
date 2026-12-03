@@ -36,6 +36,10 @@ hide:
 
     Several models one after another, with the next one loading while the current one runs.
 
+- :material-image-multiple: **[Running a diffusers pipeline](guides/diffusers.md)**
+
+    A `diffusers` pipeline from the Hub or a folder, with its large components staged one at a time.
+
 - :material-book-open-variant: **[API reference](reference/index.md)**
 
     Every public function and class, with its parameters and defaults.

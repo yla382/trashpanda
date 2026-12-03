@@ -111,6 +111,22 @@ with co:
         image = decode(vae, latents)
 ```
 
+A `diffusers` pipeline, from the Hugging Face Hub or a folder. Its large components (text encoders, the denoiser, the
+VAE) run in stages, one at a time, with no other setup:
+
+```python
+from diffusers import StableDiffusionXLPipeline
+from trash_panda.diffusers import TrashPandaPipeline
+
+pipe = TrashPandaPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
+                                          variant="fp16")      # or a folder: "/models/sdxl-base"
+image = pipe("a raccoon in a yellow raincoat").images[0]
+```
+
+`diffusers` and `transformers` are not dependencies of trash-panda: install the ones your pipeline needs. Options
+(`offload`, `order`, `plans`, `preload`, `compute_dtype`) are in the
+[guide](https://yla382.github.io/trashpanda/guides/diffusers/).
+
 ## Command line
 
 Look at a checkpoint without loading it. `plan` shows where each block would live on this machine, and `info` shows what is
@@ -171,6 +187,7 @@ The recording above is an example trace (made-up data, not a measurement).
 * [Quick start](https://yla382.github.io/trashpanda/quickstart/): from install to a first run
 * Guides: [running a stage](https://yla382.github.io/trashpanda/guides/running-a-stage/),
   [running a pipeline](https://yla382.github.io/trashpanda/guides/running-a-pipeline/),
+  [running a diffusers pipeline](https://yla382.github.io/trashpanda/guides/diffusers/),
   [storage dtype](https://yla382.github.io/trashpanda/guides/storage-dtype/) and the
   [command line](https://yla382.github.io/trashpanda/guides/command-line/)
 * [API reference](https://yla382.github.io/trashpanda/reference/): every public function and class, with its
