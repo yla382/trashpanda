@@ -124,7 +124,7 @@ second) and the starting memory. It shows that the planner gives the UNet more R
 ### A wider image (2048 x 1024)
 
 The same model and seed, with the image twice as wide, in the staged flow of 0.0.13. Memory in use at the start: 6.6 GB.
-The plan was again 12 blocks on the GPU and 20 streamed from RAM, none on disk.
+The plan was again 12 blocks on the GPU with 20 streamed from RAM, none on disk.
 
 | Stage | Time |
 |---|---|
