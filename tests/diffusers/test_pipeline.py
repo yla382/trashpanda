@@ -293,6 +293,51 @@ def test_a_prefix_that_the_model_has_and_the_file_does_not_is_put_on(tmp_path):
     assert _key_map_for(module, tmp_path / "b.safetensors")("proj.weight") == "text_model.proj.weight"
 
 
+class OldAttention(nn.Module):
+    """A model of diffusers with the hook of its base class in a short form: the file of an older version names the
+    weight `attn.query.weight`. `calls` counts the times the hook runs, on whichever copy."""
+
+    calls = []
+
+    def __init__(self, target="attn.to_q.weight"):
+        super().__init__()
+        self.target = target
+        self.attn = nn.Module()
+        self.attn.to_q = nn.Linear(2, 2, bias=False)
+        self.norm = nn.Linear(2, 2, bias=False)
+
+    def _fix_state_dict_keys_on_load(self, state_dict):
+        OldAttention.calls.append(1)
+        if "attn.query.weight" in state_dict:
+            state_dict[self.target] = state_dict.pop("attn.query.weight")
+
+
+def test_a_rename_that_the_models_own_hook_gives_is_used(tmp_path):
+    from trash_panda.diffusers.pipeline import _key_map_for
+
+    save_file({"attn.query.weight": torch.zeros(2, 2), "norm.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
+    rename = _key_map_for(OldAttention(), tmp_path / "a.safetensors")
+    assert rename("attn.query.weight") == "attn.to_q.weight"
+    assert rename("norm.weight") == "norm.weight"
+
+
+def test_a_rename_of_the_hook_to_a_name_that_the_model_does_not_have_is_not_used(tmp_path):
+    from trash_panda.diffusers.pipeline import _key_map_for
+
+    save_file({"attn.query.weight": torch.zeros(2, 2), "norm.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
+    rename = _key_map_for(OldAttention(target="nowhere.weight"), tmp_path / "a.safetensors")
+    assert rename("attn.query.weight") == "attn.query.weight"
+
+
+def test_the_hook_is_not_called_when_the_file_has_every_weight_of_the_model(tmp_path):
+    from trash_panda.diffusers.pipeline import _key_map_for
+
+    OldAttention.calls.clear()
+    save_file({"attn.to_q.weight": torch.zeros(2, 2), "norm.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
+    assert _key_map_for(OldAttention(), tmp_path / "a.safetensors") is None
+    assert OldAttention.calls == []
+
+
 def test_a_pipeline_whose_text_encoder_file_has_an_older_prefix_still_gives_the_reference_output(folder):
     state = {"text_model." + k: v.contiguous() for k, v in folder.refs["text_encoder"].state_dict().items() if k != "ids"}
     save_file(state, str(folder.path / "text_encoder" / "model.safetensors"))             # as an older transformers saved it

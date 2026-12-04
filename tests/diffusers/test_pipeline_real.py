@@ -71,6 +71,29 @@ def test_two_models_run_in_turn_and_the_vae_decode_starts_its_stage(saved_mini):
     assert torch.allclose(pipe(generator=torch.manual_seed(0)), expected, atol=1e-4)      # and again
 
 
+def test_a_vae_saved_with_the_old_attention_names_gives_the_same_output(saved_mini):
+    """The file of an older diffusers names the attention weights query, key, value and proj_attn: the model's own hook
+    knows the new names, and the pipeline uses what it says."""
+    from safetensors.torch import load_file, save_file
+
+    expected = MiniPipeline.from_pretrained(saved_mini)(generator=torch.manual_seed(0))
+    path = saved_mini / "vae" / "diffusion_pytorch_model.safetensors"
+    state = load_file(str(path))
+    old = {"to_q": "query", "to_k": "key", "to_v": "value", "to_out.0": "proj_attn"}
+    renamed = {}
+    for key, value in state.items():
+        for new, name in old.items():
+            if f".attentions.0.{new}." in key:
+                key = key.replace(f".attentions.0.{new}.", f".attentions.0.{name}.")
+                break
+        renamed[key] = value
+    assert set(renamed) != set(state)                          # the file really has the old names
+    save_file(renamed, str(path))
+    pipe = TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32", device="cpu")
+    assert pipe.stages.components["vae"].key_map is not None
+    assert torch.allclose(pipe(generator=torch.manual_seed(0)), expected, atol=1e-4)
+
+
 def test_the_dtype_of_the_placeholder_is_the_one_the_blocks_run_in(saved_mini):
     expected = MiniPipeline.from_pretrained(saved_mini)(generator=torch.manual_seed(0))
     pipe = TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="bf16")

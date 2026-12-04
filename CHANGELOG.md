@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.1] - 2026-12-03
+### Added
+- `diffusers_renames(model, file_keys)` (`trash_panda/diffusers/renames.py`): the names that a `diffusers` model's own hook, `_fix_state_dict_keys_on_load()`, gives to the keys of a weight file that an older version saved (the base class renames the old attention names `query`, `key`, `value` and `proj_attn` to `to_q`, `to_k`, `to_v` and `to_out.0`, and a model can override the hook). `from_pretrained()` of `diffusers` calls this hook on the state dict it reads; trash-panda does not read the file that way, so the function calls the same hook on the keys. It is called on a copy of the model (some models change themselves in the hook), on a dictionary whose values are the keys, so what the hook moves says where it came from. It returns `{file key: new name}` for the keys that are renamed, and nothing for a model without the hook. When the hook fails or the model cannot be copied, a warning says so and the result is empty
+- Tests: the function with fake models (`tests/diffusers/test_renames.py`), with real `diffusers` models (`test_renames_real.py`, skipped where `diffusers` is not installed), the key map of a component with a hook (`test_pipeline.py`), and a pipeline whose VAE file has the old attention names, which has to give the output of the original (`test_pipeline_real.py`)
+
+### Changed
+- `TrashPandaPipeline` pairs the names of a staged component's file with the model's names in two steps: first the rename of the model's own hook, used only when the file lacks a name of the model and only when the new name is one the model has, then the rule for a leading prefix that differs (`text_model.` of SDXL's first text encoder). A file that has every weight of its model is not touched, and the hook is not called
+- Docs: the roadmap item for the library's own renaming is part of the item for the `transformers` helper, with `get_model_conversion_mapping(model)` named as the source of the rules for `transformers` models. The roadmap no longer says that the `diffusers` wrapper is built; the guide and the limitations do
+- No file of the core (`trash_panda/offload/`) was changed
+
+### Notes
+- The old attention names are tested on a tiny real VAE and on the fake models. SDXL (`fp16` variant, 1024 x 1024, 20 steps) was run again on an RTX 5070 Ti and gave the same result as in 0.3.0. Whether the new rename was used for any SDXL component was not checked (its UNet and VAE loaded in 0.3.0 without a key map, so it is probably not), and no pipeline from the Hub with a file that has the old attention names was run
+- The `transformers` text encoders have no such hook: an older layout of theirs is still handled only for a leading prefix. Other differences (`LayerNorm.gamma` and `beta`, fused or split tensors) stop the load with a "model tensors were not found" error. Using the rules of `transformers` for this (`get_model_conversion_mapping(model)`) is planned with the helper for `transformers` models
+- `diffusers` calls its hook for files that are not sharded only; the function does not make that difference. It uses a private method of `diffusers`, which may change in another version
+
 ## [0.3.0] - 2026-12-02
 ### Added
 - `TrashPandaPipeline.from_pretrained(PipelineClass, source, ...)` (new package `trash_panda/diffusers/`, imported as `from trash_panda.diffusers import TrashPandaPipeline`): a `diffusers` pipeline whose large components run in stages. The result is an instance of a subclass of `PipelineClass` with the same name and `__module__`, so `isinstance` checks and the other methods of the pipeline work as before. The large components are the models that the pipeline's `model_cpu_offload_seq` names. Each is built from its config with no weights in memory (parameters on the meta device, buffers real), loads when the pipeline first calls it (`forward`, `encode` or `decode`), and is given back when the next one starts; all are given back when the call ends. The tokenizers, the scheduler and the components that are not staged load the normal way. `diffusers` and `transformers` are imported when they are needed and are not dependencies of the package

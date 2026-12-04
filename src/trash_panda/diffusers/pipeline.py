@@ -27,6 +27,7 @@ from ..offload.checkpoint import Checkpoint
 from ..offload.formats import parse_dtype
 from .hub import resolve_source
 from .meta import empty_weights
+from .renames import diffusers_renames
 from .shim import shim_module
 from .stages import Component, Stages
 from .weights import find_weights, read_model_index
@@ -68,18 +69,24 @@ def _key_map_for(module: nn.Module, path: Path):
     """A function from the keys of the weight file to the names the model uses, or None when the file has every weight of
     the model under its own name.
 
-    A transformers model can name its layers with another prefix than the file that an older version saved: SDXL's first
-    text encoder has `text_model.embeddings...` in the file, and the model of transformers 5 has `embeddings...`. The
-    function takes off a first part that the model does not have, or puts on one that it has and the file does not, and
-    leaves every other key as it is."""
-    if {n for n, _ in module.named_parameters()} <= set(Checkpoint(path).keys()):
+    A diffusers model renames the keys of a file that an older version saved in its own hook (the old attention names of a
+    VAE or a UNet): its answer comes first (see diffusers_renames()). A transformers model can name its layers with another
+    prefix than the file that an older version saved: SDXL's first text encoder has `text_model.embeddings...` in the file,
+    and the model of transformers 5 has `embeddings...`. For the keys that the hook leaves, the function takes off a first
+    part that the model does not have, or puts on one that it has and the file does not, and leaves every other key as it
+    is. The hook is called only when the file lacks a name of the model."""
+    keys = Checkpoint(path).keys()
+    if {n for n, _ in module.named_parameters()} <= set(keys):
         return None
     wanted = {n for n, _ in module.named_parameters()} | {n for n, _ in module.named_buffers()}
     prefixes = sorted({n.split(".", 1)[0] for n in wanted if "." in n})
+    renames = diffusers_renames(module, keys)
 
     def rename(key: str) -> str:
         if key in wanted:
             return key
+        if renames.get(key) in wanted:                         # the model's own hook renames it
+            return renames[key]
         _, _, rest = key.partition(".")
         if rest in wanted:                                     # the file has a prefix that the model does not
             return rest
