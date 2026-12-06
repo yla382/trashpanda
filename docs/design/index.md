@@ -122,6 +122,7 @@ why the RAM tier and the GPU blocks can be prepared separately. Details:
 * [Loading the next model early](loading-the-next-model.md): `preload()`, early loading into free VRAM, and when it pays
   off.
 * [Pipelines in detail](pipelines.md): the shared pinned pool and how the next model is prepared.
+* [Model wrappers in detail](model-wrappers.md): how `diffusers` pipelines and `transformers` models are prepared and loaded, and how the names in a file are paired with a model's.
 * [Settings in detail](settings.md): the full description of every tuning setting.
 * [What we measured](measurements.md): the numbers behind the defaults and the recommendation.
 * [Reading the profile](profile.md): what the output of `TRASH_PANDA_PROFILE=1` means.

@@ -49,6 +49,20 @@ def empty_weights():
         nn.Module.register_parameter = register
 
 
+def build_empty(model_class: type, config) -> nn.Module:
+    """A model of transformers built from its config with empty_weights(), and in evaluation mode, as `from_pretrained()`
+    leaves a model (dropout is off: a T5 would otherwise drop activations in every call). `model_class` is a model class
+    (`_from_config`) or an auto class (`from_config`)."""
+    with empty_weights():
+        if hasattr(model_class, "_from_config"):
+            model = model_class._from_config(config)
+        elif hasattr(model_class, "from_config"):
+            model = model_class.from_config(config)
+        else:
+            raise TypeError(f"cannot build {model_class.__name__} from a config: it has neither `_from_config` nor `from_config`")
+    return model.eval()
+
+
 def buffers_to_keep(model: nn.Module, checkpoint: Union[str, Checkpoint], key_map=None) -> List[str]:
     """The names of the buffers of `model` that hold their values (they are not on the meta device) and that the
     checkpoint has no tensor for. Give them to stream_load() or stage() as `skip_prefixes=` so that they are not required,

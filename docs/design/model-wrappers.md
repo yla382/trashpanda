@@ -1,0 +1,95 @@
+# Model wrappers in detail
+
+How a `diffusers` pipeline or a `transformers` model is prepared and loaded. Both wrappers sit on the core (`plan()`,
+`stream_load()`, `install_offload()` and `stage()`), which knows nothing about either library. How to call them is in
+[running a diffusers pipeline](../guides/diffusers.md) and [running a transformers model](../guides/transformers.md).
+
+## Where the code is
+
+| Package | What it holds |
+|---|---|
+| `trash_panda.offload` | the core: planning, loading, hooks, stages. It does not know `diffusers` or `transformers` |
+| `trash_panda.common` | what the two wrappers share: building a model without weights (`meta`), the dtype and device of a placeholder (`shim`), finding the weight files of a folder (`weights`), fetching a repo of the Hub (`hub`), pairing names (`names`, `from_transformers`) and getting a model ready (`prepare`) |
+| `trash_panda.transformers` | `TrashPandaModel`, and which files of a model repo are fetched |
+| `trash_panda.diffusers` | `TrashPandaDiffusionPipeline`, `Stages` (one stage per component), the adapter for the hook of a diffusers model (`renames`), and which files of a pipeline repo are fetched |
+
+Neither wrapper changes the core. The core takes a model built on the meta device, a weight file and a `key_map`, and the
+wrappers get those three ready.
+
+## Two phases
+
+A model is brought to the core in two phases:
+
+```mermaid
+flowchart LR
+  subgraph prepare["prepare: no weight is read"]
+    B["build the model without weights<br/>(buffers real, evaluation mode)"] --> F["check the format of the weights"]
+    F --> P["pair the names in the file<br/>with the model's names"]
+    P --> K["find the kept buffers and the ties,<br/>set dtype and device"]
+  end
+  K --> L["load: plan, stream_load, place the buffers,<br/>tie the weights, install the hooks"]
+```
+
+`TrashPandaModel.from_pretrained()` runs both at once. A diffusers pipeline runs the first phase for every component when the
+pipeline is built, and its stages run the second one for a component when the pipeline first calls it, and give the component
+back when the next one starts. The result of the first phase is a `Prepared` (`trash_panda.common.prepare`): the model, the
+weight file, the `key_map`, the kept buffers, the ties and the pairing.
+
+## Building a model without weights
+
+`empty_weights()` builds the model with its parameters on the meta device and its buffers as the code makes them. A buffer that the
+code works out while it builds the model (a rotary table, position ids) then holds its value, which is not the case when the
+whole model is built on the meta device. `transformers` 5 builds the whole model on the meta device and recomputes such buffers
+in its own initialization afterwards; here they keep the value from the construction.
+
+A buffer that the file has nothing for is listed as *kept*. The kept buffers are given to `stream_load()` as `skip_prefixes`, so
+they are neither required nor loaded, and are moved to the device after the load. `release()` puts every buffer on the meta
+device, so the stages save the kept ones and put them back before each load.
+
+## Tied weights
+
+`named_parameters()` lists a weight that the model ties (an output layer that shares the embedding) once, so `stream_load()`
+fills one of its names, and `release()` gives each name an empty parameter of its own. The groups of tied names are found
+when the model is prepared (`tied_parameters()`) and tied again after each load and before each reload (`tie_parameters()`).
+Names of the file that belong to a tied group are paired with the one name that the model lists, so a file that has only the
+other name still fills the weight.
+
+## Pairing the names
+
+A file that an older version of a library saved can name its layers differently from the model that the installed version builds.
+The loader of each library translates the names, and trash-panda does not use those loaders, so each library is asked for its own
+translation, and the result is checked. The names are paired in this order:
+
+1. a `key_map` that the caller gives;
+2. the library's rules (`renames`): for a `transformers` model, `get_model_conversion_mapping(model)` gives its rules, and
+   `rename_source_key()` applies them to each key of the file, with the same handling of `base_model_prefix` that its loader
+   has; for a `diffusers` model, the model's own hook, `_fix_state_dict_keys_on_load()`, is called on a copy of the model with a
+   dictionary whose values are the keys, so what the hook moves says where it came from (the base class renames the old attention
+   names `query`, `key`, `value` and `proj_attn`);
+3. when neither is available, a first part of a name that the file or the model has and the other does not (`text_model.`).
+
+A key that the library would convert (fuse or split tensors) cannot be paired by renaming and is reported. If the functions of the
+library are missing or fail, a warning says so and the pairing goes on with the next step.
+
+The pairing is then checked, before any weight is read. Each weight of the model has to be filled by one tensor of the file,
+of the same shape, and no tensor may fill two weights. Keys that fill nothing (a tied copy, a buffer of an old version) are listed
+and do not stop the load. Anything else raises `NameMismatch` with every problem listed, so the load does not start and does not fill a
+weight with a tensor that does not fit. The core does not make this check: it ignores a key that fills nothing and raises only when
+a weight of the model stays empty.
+
+A diffusers pipeline pairs a component only when its file lacks a parameter of the model, so a file that already has every name is
+neither checked nor passed through the library's rules.
+
+## Formats
+
+Plain float weights (fp32, fp16, bf16) and fp8 with or without a scale per weight are read. Before any pairing, the weights of a
+`transformers` model are refused with a message when the model has a `quantization_config`, or the file has block-wise fp8 scales,
+GPTQ or AWQ tensors, bitsandbytes tensors or ComfyUI quantization.
+
+## What is taken from the libraries
+
+`diffusers` loads each component of a pipeline with the `from_pretrained()` of the component's class, which for a `transformers`
+model reads the whole model into memory. Here the model is built from its config and read by `stream_load()`. What is used from
+the libraries is the config class (`config_class`, `AutoConfig`), `_from_config()` or `from_config()` to build the model, the
+renaming rules and the hook described above, and the model's own forward methods. What is not used is their loaders: the dtype
+handling, the placement of the weights and the offloading are the core's.

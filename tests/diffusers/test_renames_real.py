@@ -8,7 +8,7 @@ pytest.importorskip("diffusers")
 
 from diffusers import AutoencoderKL, UNet2DModel  # noqa: E402
 
-from trash_panda.diffusers.meta import empty_weights  # noqa: E402
+from trash_panda.common.meta import empty_weights  # noqa: E402
 from trash_panda.diffusers.renames import diffusers_renames  # noqa: E402
 
 OLD_NAMES = {"to_q": "query", "to_k": "key", "to_v": "value", "to_out.0": "proj_attn"}

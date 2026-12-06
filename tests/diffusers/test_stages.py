@@ -10,7 +10,7 @@ import torch.nn as nn  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 
 from ..offload.tiny_model import Tiny  # noqa: E402
-from trash_panda.diffusers.meta import empty_weights  # noqa: E402
+from trash_panda.common.meta import empty_weights  # noqa: E402
 from trash_panda.diffusers.stages import Component, Stages  # noqa: E402
 from trash_panda.offload.hardware import Hardware  # noqa: E402
 

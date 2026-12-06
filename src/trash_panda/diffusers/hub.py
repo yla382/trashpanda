@@ -3,29 +3,20 @@
     resolve_source("sd3-medium/")                         # a folder: used as it is
     resolve_source("stabilityai/stable-diffusion-3-...")  # a repo id: fetched, then the folder in the cache
 
-Only the files that are needed are fetched. A repo holds the same weights in several formats and variants, and most of
-them are never read: the weights of a component are taken as safetensors, one variant of them, and the single-file
-checkpoints at the top of a repo are left out. A component that has no safetensors keeps the files it has, because
-diffusers loads those the normal way. `huggingface_hub` is imported when a repo is fetched, not before."""
+Only the files that are needed are fetched (select_files()). A repo holds the same weights in several formats and variants,
+and most of them are never read: the weights of a component are taken as safetensors, one variant of them, and the
+single-file checkpoints at the top of a repo are left out. A component that has no safetensors keeps the files it has,
+because diffusers loads those the normal way. The folder and the Hub are handled in trash_panda.common.hub."""
 
 from __future__ import annotations
 
-import glob
 import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Union
 
-from .weights import STEMS
-
-_REPO_ID = re.compile(r"^[A-Za-z0-9][\w.\-]*/[A-Za-z0-9][\w.\-]*$", re.ASCII)       # owner/name: letters, digits, _ - .
-_WEIGHT_SUFFIXES = (".bin", ".ckpt", ".pt", ".pth", ".onnx", ".onnx_data", ".msgpack", ".h5", ".gguf", ".pb", ".tflite", ".ot")
-_NEVER = (".md", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4")          # never needed to run a pipeline
-
-
-def is_repo_id(text: str) -> bool:
-    """True for the form of a Hub repo id: `owner/name`."""
-    return bool(_REPO_ID.match(str(text)))
+from ..common.hub import _NEVER, _WEIGHT_SUFFIXES, _default_client, _HubClient, is_repo_id, resolve_folder  # noqa: F401
+from ..common.weights import STEMS
 
 
 def _safetensors_variant(name: str):
@@ -90,64 +81,12 @@ def select_files(files: Sequence[str], variant: Optional[str] = None) -> List[st
     return sorted(set(chosen))
 
 
-class _HubClient:
-    """What is asked of the Hub: the names of the files of a repo, and a download of some of them."""
-
-    def list_files(self, repo_id: str, revision: Optional[str], token: Optional[str]) -> List[str]:
-        from huggingface_hub import HfApi
-
-        return list(HfApi(token=token).list_repo_files(repo_id, revision=revision))
-
-    def download(self, repo_id: str, files: Optional[Sequence[str]], revision: Optional[str], token: Optional[str],
-                 cache_dir: Union[None, str, Path], local_files_only: bool) -> str:
-        from huggingface_hub import snapshot_download
-
-        patterns = None if files is None else [glob.escape(file) for file in files]
-        return snapshot_download(repo_id, revision=revision, token=token, cache_dir=cache_dir, allow_patterns=patterns,
-                                 local_files_only=local_files_only)
-
-
-def _default_client() -> _HubClient:
-    try:
-        import huggingface_hub  # noqa: F401
-    except ImportError:
-        raise ImportError("fetching a pipeline from the Hugging Face Hub needs huggingface_hub: "
-                          "pip install huggingface_hub (or give a folder on disk)") from None
-    return _HubClient()
-
-
 def resolve_source(source: Union[str, Path], *, hub: Optional[bool] = None, variant: Optional[str] = None,
                    revision: Optional[str] = None, token: Optional[str] = None, cache_dir: Union[None, str, Path] = None,
                    local_files_only: bool = False, client=None) -> Path:
     """The folder of the pipeline `source` names: `source` itself when it is a folder, else the repo of that name fetched
-    into the Hub cache.
-
-    hub  None decides by looking: an existing folder is used, and what has the form `owner/name` is a repo id. True is a
-         repo id even if a folder of that name exists; False is a folder and nothing else.
-    variant        picks which weights are fetched (see select_files())
-    revision, token, cache_dir   as for the Hub: a branch or commit, a login token (default: the one that is logged in
-                   or in HF_TOKEN) for gated models, and where the cache is (default: the Hub's)
-    local_files_only   do not go online: the snapshot that is in the cache already, whole
-    client         what talks to the Hub, for tests"""
-    path = Path(source)
-    if hub is False or (hub is None and path.is_dir()):
-        if not path.is_dir():
-            raise ValueError(f"{source} is not a folder (hub=False was given)")
-        return path
-    if not is_repo_id(str(source)):
-        what = "a repo id of the form owner/name" if hub else "a folder or a repo id of the form owner/name"
-        raise ValueError(f"{source!r} is not {what}")
-    repo_id = str(source)
-    client = client or _default_client()
-    try:
-        if local_files_only:
-            files = None
-        else:
-            files = select_files(client.list_files(repo_id, revision, token), variant)
-            print(f"trash-panda: fetching {len(files)} files of {repo_id} (the ones in the cache are not fetched again)")
-        return Path(client.download(repo_id, files, revision, token, cache_dir, local_files_only))
-    except ValueError:
-        raise
-    except Exception as err:
-        raise OSError(f"could not get {repo_id} from the Hugging Face Hub: {err}. If it is a folder on disk, check the "
-                      "path or pass hub=False") from err
+    into the Hub cache (see trash_panda.common.hub.resolve_folder() for the arguments). The files that are fetched are
+    those of select_files(). `client` is what talks to the Hub, for tests."""
+    return resolve_folder(source, select_files, hub=hub, variant=variant, revision=revision, token=token,
+                          cache_dir=cache_dir, local_files_only=local_files_only, client=client,
+                          make_client=lambda: _default_client())          # looked up here, so a test can replace it

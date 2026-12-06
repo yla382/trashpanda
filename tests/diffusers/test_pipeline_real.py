@@ -1,4 +1,4 @@
-"""TrashPandaPipeline with real diffusers: a tiny DDPMPipeline, saved and loaded back. Skipped where diffusers is not installed."""
+"""TrashPandaDiffusionPipeline with real diffusers: a tiny DDPMPipeline, saved and loaded back. Skipped where diffusers is not installed."""
 
 import json
 
@@ -11,7 +11,7 @@ pytest.importorskip("diffusers")
 from diffusers import AutoencoderKL, DDPMPipeline, DDPMScheduler, DiffusionPipeline, UNet2DModel  # noqa: E402
 from diffusers.utils.torch_utils import randn_tensor  # noqa: E402
 
-from trash_panda.diffusers import TrashPandaPipeline  # noqa: E402
+from trash_panda.diffusers import TrashPandaDiffusionPipeline  # noqa: E402
 
 
 @pytest.fixture
@@ -64,7 +64,7 @@ def saved_mini(tmp_path):
 
 def test_two_models_run_in_turn_and_the_vae_decode_starts_its_stage(saved_mini):
     expected = MiniPipeline.from_pretrained(saved_mini)(generator=torch.manual_seed(0))
-    pipe = TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32")
     assert list(pipe.stages.components) == ["unet", "vae"] and pipe.vae_scale_factor == 1
     assert torch.allclose(pipe(generator=torch.manual_seed(0)), expected, atol=1e-4)
     assert all(p.is_meta for m in (pipe.unet, pipe.vae) for p in m.parameters()) and pipe.stages.active is None
@@ -89,14 +89,14 @@ def test_a_vae_saved_with_the_old_attention_names_gives_the_same_output(saved_mi
         renamed[key] = value
     assert set(renamed) != set(state)                          # the file really has the old names
     save_file(renamed, str(path))
-    pipe = TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32", device="cpu")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32", device="cpu")
     assert pipe.stages.components["vae"].key_map is not None
     assert torch.allclose(pipe(generator=torch.manual_seed(0)), expected, atol=1e-4)
 
 
 def test_the_dtype_of_the_placeholder_is_the_one_the_blocks_run_in(saved_mini):
     expected = MiniPipeline.from_pretrained(saved_mini)(generator=torch.manual_seed(0))
-    pipe = TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="bf16")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="bf16")
     got = pipe(generator=torch.manual_seed(0))                  # the noise is made in unet.dtype: bf16, like the weights
     assert pipe.unet.dtype == torch.bfloat16 and got.shape == expected.shape and torch.isfinite(got.float()).all()
     assert (got.float() - expected).abs().max() < 0.25 * expected.abs().max() + 0.05
@@ -104,8 +104,8 @@ def test_the_dtype_of_the_placeholder_is_the_one_the_blocks_run_in(saved_mini):
 
 def test_offload_can_leave_a_component_to_the_normal_loading(saved_mini):
     with pytest.raises(ValueError, match="variant=fp16"):                  # diffusers: no component has that variant
-        TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, variant="fp16", offload=["unet"])
-    pipe = TrashPandaPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32", offload=["vae"])
+        TrashPandaDiffusionPipeline.from_pretrained(MiniPipeline, saved_mini, variant="fp16", offload=["unet"])
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(MiniPipeline, saved_mini, compute_dtype="fp32", offload=["vae"])
     assert list(pipe.stages.components) == ["vae"]                # the UNet loads the normal way, the VAE is staged
     assert not any(p.is_meta for p in pipe.unet.parameters())
 
@@ -116,13 +116,13 @@ def images(pipe):
 
 def test_the_images_equal_those_of_the_normal_pipeline(saved):
     expected = images(DDPMPipeline.from_pretrained(saved))
-    pipe = TrashPandaPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
     assert np.allclose(images(pipe), expected, atol=1e-4)
     assert np.allclose(images(pipe), expected, atol=1e-4)                       # and again, the model loads again
 
 
 def test_the_unet_is_a_placeholder_that_is_loaded_for_the_call_only(saved):
-    pipe = TrashPandaPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
     assert all(p.is_meta for p in pipe.unet.parameters())
     images(pipe)
     assert all(p.is_meta for p in pipe.unet.parameters()) and pipe.stages.active is None
@@ -130,7 +130,7 @@ def test_the_unet_is_a_placeholder_that_is_loaded_for_the_call_only(saved):
 
 
 def test_the_pipeline_is_a_ddpm_pipeline_and_its_config_names_the_original_class(saved):
-    pipe = TrashPandaPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
     assert isinstance(pipe, DDPMPipeline) and type(pipe).__name__ == "DDPMPipeline"
     written = json.loads(pipe.to_json_string())                              # what save_pretrained() writes as model_index.json
     assert written["_class_name"] == "DDPMPipeline"
@@ -139,12 +139,12 @@ def test_the_pipeline_is_a_ddpm_pipeline_and_its_config_names_the_original_class
 
 
 def test_the_placeholder_reports_the_dtype_it_runs_in_and_the_execution_device(saved):
-    pipe = TrashPandaPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="bf16", device="cpu")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="bf16", device="cpu")
     assert pipe.unet.dtype == torch.bfloat16 and pipe.unet.device == torch.device("cpu")
     assert pipe._execution_device == torch.device("cpu")
 
 
 def test_the_offloading_of_diffusers_is_refused(saved):
-    pipe = TrashPandaPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(DDPMPipeline, saved, compute_dtype="fp32")
     with pytest.raises(RuntimeError, match="offloads its large components already"):
         pipe.enable_model_cpu_offload()

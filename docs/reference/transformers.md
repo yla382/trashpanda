@@ -1,0 +1,85 @@
+# Transformers models
+
+Run a `transformers` model with its weights streamed through the GPU. This is not exported from the top level: import it with
+`from trash_panda.transformers import TrashPandaModel`. It needs `transformers`, which is not a dependency of trash-panda and is
+not imported until a model is built. A walk-through is in [running a transformers model](../guides/transformers.md).
+
+## from_pretrained
+
+::: trash_panda.transformers.model.TrashPandaModel.from_pretrained
+    options:
+      show_docstring_description: false
+
+Builds the model in `source`, loads it and installs the hooks. Returns an instance of `model_class`, with a `trash_panda`
+attribute (see [below](#the-model-after-loading)). It calls [`prepare()`](#prepare) and then [`load()`](#load).
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `model_class` | | a model class of `transformers` (`LlamaForCausalLM`) or an auto class (`AutoModelForCausalLM`) |
+| `source` | | a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`). A folder that exists is used as a folder |
+| `variant` | `None` | `"fp16"` and so on, for the weights that are fetched and read |
+| `compute_dtype` | `"bf16"` | the dtype the blocks are expanded to and run in |
+| `device` | `None` | where the blocks run. `None` is CUDA if there is one, else the CPU |
+| `key_map` | `None` | checkpoint key to model name, a dict or a function. It is used first, before the rules of the library |
+| `order` | `None` | names of the blocks that run first, as for [`install_offload()`](handles.md#trash_panda.offload.hooks.install_offload) |
+| `order_file_destination` | `None` | the folder of the order file (default: next to the weights) |
+| `hub` | `None` | `None` decides from `source`; `True` means a repo id even if a folder of that name exists; `False` means a folder only |
+| `revision`, `token`, `cache_dir`, `local_files_only` | | for the Hub, as for the [diffusers pipeline](diffusers.md) |
+| `**plan_options` | | the arguments of [`plan()`](planning.md#trash_panda.offload.planner.plan): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... |
+
+```python
+model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "Qwen/Qwen3-8B", max_vram="10GB")
+```
+
+## prepare
+
+::: trash_panda.transformers.model.TrashPandaModel.prepare
+    options:
+      show_docstring_description: false
+
+Everything that needs no weights. Returns a `Prepared` (`trash_panda.common.prepare`): `model` (the placeholder: parameters on
+the meta device, real buffers, `dtype` and `device` set), `path` (the weight file or its index), `key_map`, `kept` (the
+buffers that the file has nothing for), `ties` (the groups of tied weights), `pairing`, `folder`, `device` and `dtype`.
+
+It takes the arguments of `from_pretrained()` that concern the source, the dtype and the names, and two more:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `weights` | `None` | the weight file or index to read, when the caller has found it (default: found in `source`: `model.safetensors` or its shards, of the variant) |
+| `always_pair` | `True` | `False` skips the pairing and the check when the file already has every parameter of the model under its own name |
+
+## load
+
+::: trash_panda.transformers.model.TrashPandaModel.load
+    options:
+      show_docstring_description: false
+
+Plans, reads the weights of a `Prepared` into its model, puts the kept buffers on the device, ties the shared weights again and
+installs the hooks. Returns the model, with `model.trash_panda`. The arguments are `prepared`, `order`,
+`order_file_destination` and `**plan_options`, as above.
+
+## The model after loading
+
+| Name | What it is |
+|---|---|
+| `model.dtype`, `model.device` | the compute dtype and the device the blocks run on, whatever the parameters hold at the moment |
+| `model.trash_panda.plan` | the [`Plan`](planning.md#plan-class) that was made |
+| `model.trash_panda.handle` | the [`OffloadHandle`](handles.md#offloadhandle) |
+| `model.trash_panda.report` | the [`LoadReport`](loading.md#loadreport) |
+| `model.trash_panda.pairing` | the `Pairing`: `names`, `renamed`, `unused`, `optional`, `key_map()` and `summary()`. `None` when the pairing was skipped |
+| `model.trash_panda.folder` | the model's folder |
+| `model.trash_panda.release()` | gives the memory back. The model is on the meta device afterwards and cannot run |
+
+## Errors and warnings
+
+| Raised | When |
+|---|---|
+| `NameMismatch` (`trash_panda.common.names`, a `ValueError`) | a weight of the model has no tensor in the file, a tensor has another shape than its weight, two tensors fill one weight, or a tensor would have to be fused or split. The message lists each problem |
+| `NotImplementedError` | the model has a `quantization_config`, or the file has weights in a format that is not read yet (`weight_scale_inv`, `qweight`, `qzeros`, `absmax`, `quant_map`, `comfy_quant`) |
+| `FileNotFoundError` | there are no safetensors weights called `model` (the message says what the folder has), or none of the `variant` that was asked for |
+| `ValueError` | `source` is neither a folder nor a repo id, `hub=False` was given for something that is not a folder, or the repo has only variants of its weights and none was asked for |
+| `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |
+| `ImportError` | `source` is a repo id and `huggingface_hub` is not installed |
+| `UserWarning` | the rules of `transformers` could not be used for the model (another version of the library), so only the model's own names and a differing first part of a name were paired |
+
+See the [limitations](../project/limitations.md#transformers-models) for what is not covered.

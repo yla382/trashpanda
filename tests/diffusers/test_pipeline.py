@@ -1,4 +1,4 @@
-"""TrashPandaPipeline with a stand-in for a diffusers pipeline and for the libraries it loads its components from."""
+"""TrashPandaDiffusionPipeline with a stand-in for a diffusers pipeline and for the libraries it loads its components from."""
 
 import importlib
 import json
@@ -14,7 +14,7 @@ import torch.nn as nn  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 
 from .models import Model  # noqa: E402
-from trash_panda.diffusers import TrashPandaPipeline  # noqa: E402
+from trash_panda.diffusers import TrashPandaDiffusionPipeline  # noqa: E402
 from trash_panda.diffusers import hub as hub_module  # noqa: E402
 from trash_panda.diffusers.pipeline import StagedPipelineMixin, staged_components  # noqa: E402
 from trash_panda.offload.hardware import Hardware  # noqa: E402
@@ -260,84 +260,6 @@ def test_a_variant_picks_the_variant_weights_and_a_component_without_one_gets_it
 
 # -- names in the file that are not the model's names -------------------------------------------------------------------
 
-def test_a_file_whose_names_agree_with_the_model_needs_no_map(tmp_path):
-    from trash_panda.diffusers.pipeline import _key_map_for
-
-    save_file({"proj.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
-    module = nn.Module()
-    module.proj = nn.Linear(2, 2, bias=False)
-    assert _key_map_for(module, tmp_path / "a.safetensors") is None
-
-
-def test_a_prefix_that_the_file_has_and_the_model_does_not_is_taken_off(tmp_path):
-    from trash_panda.diffusers.pipeline import _key_map_for
-
-    save_file({"text_model.proj.weight": torch.zeros(2, 2), "text_projection.weight": torch.zeros(2, 2)},
-              str(tmp_path / "a.safetensors"))
-    module = nn.Module()
-    module.proj = nn.Linear(2, 2, bias=False)
-    module.text_projection = nn.Linear(2, 2, bias=False)
-    rename = _key_map_for(module, tmp_path / "a.safetensors")
-    assert rename("text_model.proj.weight") == "proj.weight"
-    assert rename("text_projection.weight") == "text_projection.weight"          # already the model's name
-    assert rename("something.else") == "something.else"                          # not known: left as it is
-
-
-def test_a_prefix_that_the_model_has_and_the_file_does_not_is_put_on(tmp_path):
-    from trash_panda.diffusers.pipeline import _key_map_for
-
-    save_file({"proj.weight": torch.zeros(2, 2)}, str(tmp_path / "b.safetensors"))
-    module = nn.Module()
-    module.text_model = nn.Module()
-    module.text_model.proj = nn.Linear(2, 2, bias=False)
-    assert _key_map_for(module, tmp_path / "b.safetensors")("proj.weight") == "text_model.proj.weight"
-
-
-class OldAttention(nn.Module):
-    """A model of diffusers with the hook of its base class in a short form: the file of an older version names the
-    weight `attn.query.weight`. `calls` counts the times the hook runs, on whichever copy."""
-
-    calls = []
-
-    def __init__(self, target="attn.to_q.weight"):
-        super().__init__()
-        self.target = target
-        self.attn = nn.Module()
-        self.attn.to_q = nn.Linear(2, 2, bias=False)
-        self.norm = nn.Linear(2, 2, bias=False)
-
-    def _fix_state_dict_keys_on_load(self, state_dict):
-        OldAttention.calls.append(1)
-        if "attn.query.weight" in state_dict:
-            state_dict[self.target] = state_dict.pop("attn.query.weight")
-
-
-def test_a_rename_that_the_models_own_hook_gives_is_used(tmp_path):
-    from trash_panda.diffusers.pipeline import _key_map_for
-
-    save_file({"attn.query.weight": torch.zeros(2, 2), "norm.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
-    rename = _key_map_for(OldAttention(), tmp_path / "a.safetensors")
-    assert rename("attn.query.weight") == "attn.to_q.weight"
-    assert rename("norm.weight") == "norm.weight"
-
-
-def test_a_rename_of_the_hook_to_a_name_that_the_model_does_not_have_is_not_used(tmp_path):
-    from trash_panda.diffusers.pipeline import _key_map_for
-
-    save_file({"attn.query.weight": torch.zeros(2, 2), "norm.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
-    rename = _key_map_for(OldAttention(target="nowhere.weight"), tmp_path / "a.safetensors")
-    assert rename("attn.query.weight") == "attn.query.weight"
-
-
-def test_the_hook_is_not_called_when_the_file_has_every_weight_of_the_model(tmp_path):
-    from trash_panda.diffusers.pipeline import _key_map_for
-
-    OldAttention.calls.clear()
-    save_file({"attn.to_q.weight": torch.zeros(2, 2), "norm.weight": torch.zeros(2, 2)}, str(tmp_path / "a.safetensors"))
-    assert _key_map_for(OldAttention(), tmp_path / "a.safetensors") is None
-    assert OldAttention.calls == []
-
-
 def test_a_pipeline_whose_text_encoder_file_has_an_older_prefix_still_gives_the_reference_output(folder):
     state = {"text_model." + k: v.contiguous() for k, v in folder.refs["text_encoder"].state_dict().items() if k != "ids"}
     save_file(state, str(folder.path / "text_encoder" / "model.safetensors"))             # as an older transformers saved it
@@ -351,12 +273,22 @@ def test_a_pipeline_whose_text_encoder_file_has_an_older_prefix_still_gives_the_
 # -- the pipeline -------------------------------------------------------------------------------------------------------
 
 def make(folder, **options):
-    return TrashPandaPipeline.from_pretrained(FakePipeline, folder.path, plans=plans(), **CPU, **options)
+    return TrashPandaDiffusionPipeline.from_pretrained(FakePipeline, folder.path, plans=plans(), **CPU, **options)
 
 
 def reference(folder, x, vae="vae"):
     refs = folder.refs
     return run(refs["text_encoder"], refs["unet"], SimpleNamespace(decode=refs[vae].decode), x)
+
+
+def test_the_old_name_still_works_and_warns_about_the_new_one(folder):
+    from trash_panda.diffusers import TrashPandaPipeline
+
+    with pytest.warns(FutureWarning, match="now called TrashPandaDiffusionPipeline"):
+        pipe = TrashPandaPipeline.from_pretrained(FakePipeline, folder.path, plans=plans(), **CPU)
+    x = torch.randn(3, 16)
+    assert torch.allclose(pipe(x), reference(folder, x), atol=1e-5)
+    assert issubclass(TrashPandaPipeline, TrashPandaDiffusionPipeline)
 
 
 def test_the_pipeline_gives_the_reference_output_and_gives_everything_back_when_the_call_ends(folder):
@@ -432,7 +364,7 @@ def test_a_component_called_outside_a_call_stays_loaded_until_release(folder):
 
 
 def test_the_plans_of_the_components_reach_their_stages(folder):
-    pipe = TrashPandaPipeline.from_pretrained(FakePipeline, folder.path, plans=plans(unet={"resident_blocks": 1}), **CPU)
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(FakePipeline, folder.path, plans=plans(unet={"resident_blocks": 1}), **CPU)
     pipe(torch.randn(3, 16))
     assert len(pipe.stages.plans["unet"].resident) == 1 and len(pipe.stages.plans["vae"].resident) == 2
 
@@ -473,7 +405,7 @@ class FakeHub:
 def test_a_repo_id_gives_the_same_pipeline_as_the_folder_it_is_fetched_to(folder, monkeypatch):
     client = FakeHub(folder.path)
     monkeypatch.setattr(hub_module, "_default_client", lambda: client)
-    pipe = TrashPandaPipeline.from_pretrained(FakePipeline, "owner/pipe", plans=plans(), revision="v1", token="t", **CPU)
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(FakePipeline, "owner/pipe", plans=plans(), revision="v1", token="t", **CPU)
     x = torch.randn(3, 16)
     assert torch.allclose(pipe(x), reference(folder, x), atol=1e-5)
     assert [call[0] for call in client.calls] == ["list", "download"] and client.calls[0][1:] == ("owner/pipe", "v1", "t")
@@ -483,7 +415,7 @@ def test_a_repo_id_gives_the_same_pipeline_as_the_folder_it_is_fetched_to(folder
 def test_the_variant_picks_the_files_that_are_fetched_and_the_ones_that_are_staged(folder, monkeypatch):
     client = FakeHub(folder.path)
     monkeypatch.setattr(hub_module, "_default_client", lambda: client)
-    pipe = TrashPandaPipeline.from_pretrained(FakePipeline, "owner/pipe", plans=plans(), variant="fp16", **CPU)
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(FakePipeline, "owner/pipe", plans=plans(), variant="fp16", **CPU)
     x = torch.randn(3, 16)
     assert "vae/diffusion_pytorch_model.fp16.safetensors" in client.calls[1][2]
     assert "vae/diffusion_pytorch_model.safetensors" not in client.calls[1][2]
@@ -501,12 +433,12 @@ def test_a_folder_does_not_touch_the_hub_even_when_a_client_would_answer(folder,
 
 def test_hub_false_refuses_a_repo_id_before_anything_is_built(folder):
     with pytest.raises(ValueError, match="not a folder"):
-        TrashPandaPipeline.from_pretrained(FakePipeline, "owner/pipe", hub=False, **CPU)
+        TrashPandaDiffusionPipeline.from_pretrained(FakePipeline, "owner/pipe", hub=False, **CPU)
 
 
 def test_the_arguments_for_the_hub_are_not_passed_on_to_the_pipelines_from_pretrained(folder, monkeypatch):
     monkeypatch.setattr(hub_module, "_default_client", lambda: FakeHub(folder.path))
-    pipe = TrashPandaPipeline.from_pretrained(FakePipeline, "owner/pipe", plans=plans(), token="t", cache_dir=folder.path,
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(FakePipeline, "owner/pipe", plans=plans(), token="t", cache_dir=folder.path,
                                               local_files_only=False, **CPU)
     assert pipe.arguments == {"low_cpu_mem_usage": False}                  # nothing of the Hub's arguments, only our default
 

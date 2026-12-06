@@ -1,14 +1,14 @@
 # Running a diffusers pipeline
 
-`TrashPandaPipeline.from_pretrained()` takes a `diffusers` pipeline class and a source, and returns a pipeline of that
+`TrashPandaDiffusionPipeline.from_pretrained()` takes a `diffusers` pipeline class and a source, and returns a pipeline of that
 class whose large components run in stages. It needs `diffusers` and, for the pipelines with a transformers text
 encoder, `transformers`; neither is a dependency of trash-panda.
 
 ```python
 from diffusers import StableDiffusionXLPipeline
-from trash_panda.diffusers import TrashPandaPipeline
+from trash_panda.diffusers import TrashPandaDiffusionPipeline
 
-pipe = TrashPandaPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
+pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
                                           variant="fp16", compute_dtype="bf16")
 image = pipe("a weathered fisherman in a yellow raincoat on a wooden dock at sunrise").images[0]
 image.save("out.png")
@@ -24,11 +24,11 @@ The second argument is either a repo id of the Hugging Face Hub (`"owner/name"`)
 ```python
 # the Hub: only the files that are needed are fetched into the Hub's cache (the weights of the variant you ask for,
 # the configs, the tokenizers), not the whole repo
-pipe = TrashPandaPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
+pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
                                           variant="fp16")
 
 # a folder you already have, laid out as `from_pretrained` expects (a `model_index.json` and one folder per component)
-pipe = TrashPandaPipeline.from_pretrained(StableDiffusionXLPipeline, "/models/sdxl-base", variant="fp16")
+pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "/models/sdxl-base", variant="fp16")
 ```
 
 A folder that exists is used as a folder. `hub=True` forces a repo id and `hub=False` forces a folder. For the Hub,
@@ -65,7 +65,7 @@ Every argument, the errors and the methods of the staged pipeline are in the
 warning without it. It only concerns what `diffusers` loads itself, not the staged models.
 
 ```python
-pipe = TrashPandaPipeline.from_pretrained(
+pipe = TrashPandaDiffusionPipeline.from_pretrained(
     StableDiffusionXLPipeline, "/models/sdxl-base", variant="fp16",
     plans={"unet": {"max_vram": "3GB"}},                  # keep at most 3 GB of the UNet on the GPU, stream the rest
     preload={"ram": False, "vram": False},
@@ -79,6 +79,14 @@ Some pipelines decode the image with a VAE that is large at high resolutions. `p
 
 * The weights of the staged components are read from safetensors files, either one file or shards with an index, with
   or without a variant.
+* The names in each file are paired with the model's names when the pipeline is built, and nothing is loaded if they do not
+  fit: `NameMismatch` lists the weights that have no tensor and the tensors of another shape. A file saved by an older
+  version of a library is translated with that library's own rules: the hook of a diffusers model (the old attention names of a
+  VAE or a UNet), and the renaming rules of `transformers` for its models (SDXL's first text encoder is saved with a
+  `text_model.` level that `transformers` 5 does not have). See [model wrappers in detail](../design/model-wrappers.md).
+* A component from `transformers` is prepared by the same code as [`TrashPandaModel`](transformers.md), so one with a
+  `quantization_config`, or weights in a format that is not read yet, is refused when the pipeline is built.
+* The staged models are in evaluation mode, as after `from_pretrained()` (a T5 has dropout, which must be off).
 * Components of a pipeline that has no `model_cpu_offload_seq` need `order=`.
 * `pipe.to(...)` moves only the components that are not staged, and warns. `enable_model_cpu_offload()` and
   `enable_sequential_cpu_offload()` raise an error: the staging replaces them.
@@ -89,5 +97,6 @@ Some pipelines decode the image with a VAE that is large at high resolutions. `p
 
 A tiny Stable Diffusion 3 pipeline from the Hub (a T5 and two CLIP text encoders, a transformer and a VAE), and
 Stable Diffusion XL base 1.0 with the `fp16` variant at 1024 x 1024 and 20 steps, on one GPU with 16 GB of VRAM. With
-the UNet capped at 3 GB the run took about 14 s, and with no cap about 9 s. Other pipelines, GPUs and `transformers`
-versions are not covered yet.
+the UNet capped at 3 GB the run took about 14 s, and with no cap about 9 s. SDXL's text encoders, which are saved with the
+old `text_model.` level, load through the renaming rules of `transformers`. The full Stable Diffusion 3 model, other pipelines,
+GPUs and `transformers` versions are not covered yet.

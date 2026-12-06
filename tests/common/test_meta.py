@@ -7,7 +7,7 @@ import torch.nn as nn  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 
 from ..offload.tiny_model import Tiny  # noqa: E402
-from trash_panda.diffusers.meta import buffers_to_keep, empty_weights, place_buffers  # noqa: E402
+from trash_panda.common.meta import buffers_to_keep, empty_weights, place_buffers  # noqa: E402
 from trash_panda.offload import Plan, install_offload, stream_load  # noqa: E402
 
 NET = [f"net.blocks.{i}." for i in range(4)]
@@ -170,7 +170,7 @@ def test_place_buffers_leaves_the_other_buffers_alone():
 
 
 def test_saved_buffers_come_back_after_release_has_put_them_on_the_meta_device():
-    from trash_panda.diffusers.meta import restore_buffers, save_buffers
+    from trash_panda.common.meta import restore_buffers, save_buffers
     from trash_panda.offload import release
 
     model = build()
@@ -184,7 +184,7 @@ def test_saved_buffers_come_back_after_release_has_put_them_on_the_meta_device()
 
 
 def test_restored_buffers_are_copies_so_what_is_saved_stays_as_it_was():
-    from trash_panda.diffusers.meta import restore_buffers, save_buffers
+    from trash_panda.common.meta import restore_buffers, save_buffers
 
     model = build()
     saved = save_buffers(model, ["ids"])
@@ -211,7 +211,7 @@ class Tied(nn.Module):
 
 
 def test_tied_parameters_are_found_as_groups_of_names_and_an_untied_model_has_none():
-    from trash_panda.diffusers.meta import tied_parameters
+    from trash_panda.common.meta import tied_parameters
 
     with empty_weights():
         model = Tied()
@@ -226,7 +226,7 @@ def test_the_tie_survives_empty_weights():
 
 
 def test_tie_parameters_gives_every_name_of_a_group_the_parameter_that_was_loaded():
-    from trash_panda.diffusers.meta import tie_parameters, tied_parameters
+    from trash_panda.common.meta import tie_parameters, tied_parameters
 
     with empty_weights():
         model = Tied()
@@ -241,7 +241,7 @@ def test_tie_parameters_gives_every_name_of_a_group_the_parameter_that_was_loade
 
 
 def test_the_name_that_was_not_the_first_can_be_the_one_that_was_loaded():
-    from trash_panda.diffusers.meta import tie_parameters, tied_parameters
+    from trash_panda.common.meta import tie_parameters, tied_parameters
 
     with empty_weights():
         model = Tied()
@@ -253,7 +253,7 @@ def test_the_name_that_was_not_the_first_can_be_the_one_that_was_loaded():
 
 
 def test_a_group_with_nothing_loaded_is_tied_together_again_as_empty_parameters():
-    from trash_panda.diffusers.meta import tie_parameters, tied_parameters
+    from trash_panda.common.meta import tie_parameters, tied_parameters
     from trash_panda.offload import release
 
     with empty_weights():

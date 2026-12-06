@@ -7,7 +7,8 @@ import pytest
 torch = pytest.importorskip("torch")
 from safetensors.torch import save_file  # noqa: E402
 
-from trash_panda.diffusers.weights import find_weights, read_model_index  # noqa: E402
+from trash_panda.common.weights import find_weights  # noqa: E402
+from trash_panda.diffusers.weights import read_model_index  # noqa: E402
 from trash_panda.offload.checkpoint import Checkpoint  # noqa: E402
 
 

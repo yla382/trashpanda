@@ -1,6 +1,6 @@
-"""A diffusers pipeline whose large components run in stages: `TrashPandaPipeline.from_pretrained(PipelineClass, folder)`.
+"""A diffusers pipeline whose large components run in stages: `TrashPandaDiffusionPipeline.from_pretrained(PipelineClass, folder)`.
 
-    pipe = TrashPandaPipeline.from_pretrained(StableDiffusion3Pipeline, "sd3-medium/", variant="fp16")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusion3Pipeline, "sd3-medium/", variant="fp16")
     image = pipe("a raccoon").images[0]
 
 The result is an instance of a subclass of `PipelineClass` (same name, same `isinstance` answers), so that everything else of the
@@ -23,14 +23,15 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 import torch
 import torch.nn as nn
 
-from ..offload.checkpoint import Checkpoint
+from ..common.meta import build_empty, empty_weights
+from ..common.prepare import prepare_model
+from ..common.weights import find_weights
 from ..offload.formats import parse_dtype
+from ..transformers import TrashPandaModel
 from .hub import resolve_source
-from .meta import empty_weights
 from .renames import diffusers_renames
-from .shim import shim_module
 from .stages import Component, Stages
-from .weights import find_weights, read_model_index
+from .weights import read_model_index
 
 _STAGED_CLASSES: Dict[type, type] = {}
 _PRELOAD_KEYS = ("ram", "vram")
@@ -51,51 +52,21 @@ def _is_model(cls) -> bool:
 
 def _placeholder(cls: type, folder: Path) -> nn.Module:
     """The model of class `cls` built from the config in `folder`, with its parameters on the meta device and its buffers
-    real: a diffusers model (`load_config`, `from_config`) or a transformers model (`config_class`, `_from_config`)."""
+    real, in evaluation mode as `from_pretrained()` leaves a model: a diffusers model (`load_config`, `from_config`) or a
+    transformers model (`config_class`, built by build_empty())."""
     if hasattr(cls, "load_config") and hasattr(cls, "from_config"):
         config = cls.load_config(str(folder))
         with empty_weights():
-            return cls.from_config(config)
+            return cls.from_config(config).eval()
     config_class = getattr(cls, "config_class", None)
     if config_class is not None and hasattr(cls, "_from_config"):
-        config = config_class.from_pretrained(str(folder))
-        with empty_weights():
-            return cls._from_config(config)
+        return build_empty(cls, config_class.from_pretrained(str(folder)))
     raise TypeError(f"cannot build {cls.__name__} from a config: it is neither a diffusers model (load_config and "
                     "from_config) nor a transformers model (config_class and _from_config)")
 
 
-def _key_map_for(module: nn.Module, path: Path):
-    """A function from the keys of the weight file to the names the model uses, or None when the file has every weight of
-    the model under its own name.
-
-    A diffusers model renames the keys of a file that an older version saved in its own hook (the old attention names of a
-    VAE or a UNet): its answer comes first (see diffusers_renames()). A transformers model can name its layers with another
-    prefix than the file that an older version saved: SDXL's first text encoder has `text_model.embeddings...` in the file,
-    and the model of transformers 5 has `embeddings...`. For the keys that the hook leaves, the function takes off a first
-    part that the model does not have, or puts on one that it has and the file does not, and leaves every other key as it
-    is. The hook is called only when the file lacks a name of the model."""
-    keys = Checkpoint(path).keys()
-    if {n for n, _ in module.named_parameters()} <= set(keys):
-        return None
-    wanted = {n for n, _ in module.named_parameters()} | {n for n, _ in module.named_buffers()}
-    prefixes = sorted({n.split(".", 1)[0] for n in wanted if "." in n})
-    renames = diffusers_renames(module, keys)
-
-    def rename(key: str) -> str:
-        if key in wanted:
-            return key
-        if renames.get(key) in wanted:                         # the model's own hook renames it
-            return renames[key]
-        _, _, rest = key.partition(".")
-        if rest in wanted:                                     # the file has a prefix that the model does not
-            return rest
-        for prefix in prefixes:
-            if f"{prefix}.{key}" in wanted:                    # the model has a prefix that the file does not
-                return f"{prefix}.{key}"
-        return key
-
-    return rename
+def _diffusers_renamer(model, keys):
+    return diffusers_renames(model, keys), {}
 
 
 def _weights(folder: Path, variant: Optional[str]) -> Path:
@@ -138,10 +109,12 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
         if unknown:
             raise ValueError(f"{what} names {unknown}, which are not components of {folder}: they are {list(index)}")
     models = {}
+    models_library = {}                                    # the library of each model: "diffusers", "transformers"
     for name, (library, class_name) in index.items():
         cls = _load_class(library, class_name)
         if _is_model(cls):
             models[name] = cls
+            models_library[name] = library
     seq = list(order) if order is not None else _declared_order(pipeline_class)
     if offload is not None:
         wanted = list(offload)
@@ -168,16 +141,23 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
             continue
         options = plans.get(name, {})
         options.setdefault("compute_dtype", compute_dtype)
-        module = _placeholder(models[name], folder / name)
-        shim_module(module, device, parse_dtype(options["compute_dtype"]) or torch.bfloat16)
-        components[name] = Component(module, path, key_map=_key_map_for(module, path), options=options)
+        dtype = parse_dtype(options["compute_dtype"]) or torch.bfloat16
+        if models_library[name] == "transformers":       # the wrapper for transformers models: everything but the loading
+            prepared = TrashPandaModel.prepare(models[name], folder / name, weights=path, compute_dtype=dtype, device=device,
+                                               always_pair=False)
+        else:
+            prepared = prepare_model(_placeholder(models[name], folder / name), path, device=device, dtype=dtype,
+                                     renamer=_diffusers_renamer if models_library[name] == "diffusers" else None,
+                                     always_pair=False)
+        components[name] = Component(prepared.model, prepared.path, key_map=prepared.key_map, options=options,
+                                     kept=prepared.kept, ties=prepared.ties)
     if not components:
         raise ValueError(f"no component of {folder} can be staged (the models are {list(models)})")
     return components
 
 
 class StagedPipelineMixin:
-    """What the pipeline class gets from TrashPandaPipeline.from_pretrained(): the staged call, and the methods of a
+    """What the pipeline class gets from TrashPandaDiffusionPipeline.from_pretrained(): the staged call, and the methods of a
     pipeline that would fight the stages. It has no `__init__`: the pipeline's own is used."""
 
     _trash_panda_stages: Stages
@@ -209,7 +189,7 @@ class StagedPipelineMixin:
 
     def _refuse_offloading(self, *args, **kwargs):
         raise RuntimeError("this pipeline offloads its large components already: choose them with offload=, their order "
-                           "with order= and their plans with plans= in TrashPandaPipeline.from_pretrained()")
+                           "with order= and their plans with plans= in TrashPandaDiffusionPipeline.from_pretrained()")
 
     enable_model_cpu_offload = _refuse_offloading
     enable_sequential_cpu_offload = _refuse_offloading
@@ -227,7 +207,7 @@ def _staged_class(pipeline_class: type) -> type:
     return made
 
 
-class TrashPandaPipeline:
+class TrashPandaDiffusionPipeline:
     """Loads a diffusers pipeline so that its large components run in stages (see the module's description)."""
 
     @classmethod
@@ -277,3 +257,13 @@ class TrashPandaPipeline:
         pipe._trash_panda_stages = Stages(components, ram_preload=preload.get("ram", False),
                                           vram_preload=preload.get("vram", True), device=device)
         return pipe
+
+
+class TrashPandaPipeline(TrashPandaDiffusionPipeline):
+    """The name that TrashPandaDiffusionPipeline had in 0.3.0. It works as before and warns; it will be removed."""
+
+    @classmethod
+    def from_pretrained(cls, *args, **kwargs):
+        warnings.warn("TrashPandaPipeline is now called TrashPandaDiffusionPipeline: use the new name, the old one will be "
+                      "removed in a later version", FutureWarning, stacklevel=2)
+        return super().from_pretrained(*args, **kwargs)

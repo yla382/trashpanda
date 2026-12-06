@@ -20,13 +20,13 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
 
 from ..offload import Coordinator, Step
-from .meta import buffers_to_keep, place_buffers, restore_buffers, save_buffers, tie_parameters, tied_parameters
+from ..common.meta import buffers_to_keep, place_buffers, restore_buffers, save_buffers, tie_parameters, tied_parameters
 
 METHODS = ("forward", "encode", "decode")           # the entry points of a model that a pipeline calls
 
@@ -35,7 +35,9 @@ METHODS = ("forward", "encode", "decode")           # the entry points of a mode
 class Component:
     """One model of a pipeline: the placeholder, built inside empty_weights(), and where its weights are.
 
-    `path` is a weight file or an index json (see find_weights()), `key_map` the one that stream_load() takes. `methods`
+    `path` is a weight file or an index json (see find_weights()), `key_map` the one that stream_load() takes. `kept` are
+    the buffers that the file has nothing for and `ties` the groups of tied weights, as prepare_model() found them (None:
+    they are worked out here). `methods`
     are the methods that start the component's stage when they are called: by default `forward`, `encode` and `decode`,
     those that the module has. `options` are the arguments of stage() for this component: those of plan() such as
     `resident_blocks` or `max_vram`, `skip_prefixes`, `overlap`."""
@@ -45,6 +47,8 @@ class Component:
     key_map: Any = None
     methods: Optional[Tuple[str, ...]] = None
     options: Dict[str, Any] = field(default_factory=dict)
+    kept: Optional[List[str]] = None
+    ties: Optional[List[List[str]]] = None
 
 
 class _Placed:
@@ -84,10 +88,11 @@ class Stages:
         self._wrapped: Dict[str, Tuple[str, ...]] = {}
         steps = []
         for name, component in self.components.items():
-            kept = buffers_to_keep(component.module, component.path, component.key_map)
+            kept = component.kept if component.kept is not None else \
+                buffers_to_keep(component.module, component.path, component.key_map)
             self._kept[name] = kept
             self._saved[name] = save_buffers(component.module, kept)
-            self._ties[name] = tied_parameters(component.module)
+            self._ties[name] = component.ties if component.ties is not None else tied_parameters(component.module)
             options = dict(component.options)
             options["skip_prefixes"] = tuple(options.get("skip_prefixes", ())) + tuple(kept)
             if component.key_map is not None:

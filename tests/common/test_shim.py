@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 import torch.nn as nn  # noqa: E402
 
-from trash_panda.diffusers.shim import shim_module, unshim_module  # noqa: E402
+from trash_panda.common.shim import shim_module, unshim_module  # noqa: E402
 
 
 class Base(nn.Module):

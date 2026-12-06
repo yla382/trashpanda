@@ -1,4 +1,4 @@
-"""TrashPandaPipeline with a real transformers model as a component: a tiny CLIP text encoder next to a tiny UNet.
+"""TrashPandaDiffusionPipeline with a real transformers model as a component: a tiny CLIP text encoder next to a tiny UNet.
 Skipped where diffusers or transformers is not installed."""
 
 import pytest
@@ -11,7 +11,7 @@ from diffusers import DDPMScheduler, DiffusionPipeline, UNet2DModel  # noqa: E40
 from diffusers.utils.torch_utils import randn_tensor  # noqa: E402
 from transformers import CLIPTextConfig, CLIPTextModel  # noqa: E402
 
-from trash_panda.diffusers import TrashPandaPipeline  # noqa: E402
+from trash_panda.diffusers import TrashPandaDiffusionPipeline  # noqa: E402
 
 
 class TextPipeline(DiffusionPipeline):
@@ -51,14 +51,14 @@ IDS = torch.randint(3, 100, (1, 8))
 
 def test_a_transformers_text_encoder_gives_the_same_result_as_the_normal_pipeline(saved):
     expected = TextPipeline.from_pretrained(saved)(IDS, generator=torch.manual_seed(0))
-    pipe = TrashPandaPipeline.from_pretrained(TextPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(TextPipeline, saved, compute_dtype="fp32")
     assert list(pipe.stages.components) == ["text_encoder", "unet"]
     assert torch.allclose(pipe(IDS, generator=torch.manual_seed(0)), expected, atol=1e-4)
     assert torch.allclose(pipe(IDS, generator=torch.manual_seed(0)), expected, atol=1e-4)      # and again
 
 
 def test_the_placeholder_is_a_clip_model_with_its_weights_on_the_meta_device_and_its_buffer_in_memory(saved):
-    pipe = TrashPandaPipeline.from_pretrained(TextPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(TextPipeline, saved, compute_dtype="fp32")
     encoder = pipe.text_encoder
     assert isinstance(encoder, CLIPTextModel) and type(encoder).__name__ == "CLIPTextModel"
     assert all(p.is_meta for p in encoder.parameters())
@@ -70,14 +70,14 @@ def test_the_placeholder_is_a_clip_model_with_its_weights_on_the_meta_device_and
 
 
 def test_the_encoder_is_loaded_for_its_stage_only(saved):
-    pipe = TrashPandaPipeline.from_pretrained(TextPipeline, saved, compute_dtype="fp32")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(TextPipeline, saved, compute_dtype="fp32")
     pipe(IDS, generator=torch.manual_seed(0))
     assert all(p.is_meta for m in (pipe.text_encoder, pipe.unet) for p in m.parameters()) and pipe.stages.active is None
     assert all(b.is_meta for _, b in pipe.text_encoder.named_buffers())                  # release() left the buffer on meta
 
 
 def test_the_encoder_runs_in_the_compute_dtype_and_reports_it(saved):
-    pipe = TrashPandaPipeline.from_pretrained(TextPipeline, saved, compute_dtype="bf16")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained(TextPipeline, saved, compute_dtype="bf16")
     expected = TextPipeline.from_pretrained(saved)(IDS, generator=torch.manual_seed(0))
     got = pipe(IDS, generator=torch.manual_seed(0))
     assert pipe.text_encoder.dtype == torch.bfloat16 and torch.isfinite(got.float()).all()

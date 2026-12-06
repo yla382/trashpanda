@@ -1,11 +1,11 @@
 # Diffusers pipelines
 
 Run a `diffusers` pipeline with its large components staged one at a time. This is not exported from the top level:
-import it with `from trash_panda.diffusers import TrashPandaPipeline`. It needs `diffusers`, and `transformers` for the
+import it with `from trash_panda.diffusers import TrashPandaDiffusionPipeline`. It needs `diffusers`, and `transformers` for the
 pipelines with a `transformers` text encoder. Neither is a dependency of trash-panda, and neither is imported until a
 pipeline is built. A walk-through is in [running a diffusers pipeline](../guides/diffusers.md).
 
-::: trash_panda.diffusers.pipeline.TrashPandaPipeline.from_pretrained
+::: trash_panda.diffusers.pipeline.TrashPandaDiffusionPipeline.from_pretrained
     options:
       show_docstring_description: false
 
@@ -32,7 +32,7 @@ built from their configs with no weights in memory, and the other components loa
 | `**kwargs` | | the other arguments of the pipeline's own `from_pretrained()` (`torch_dtype`, `scheduler`, ...). `low_cpu_mem_usage` is `False` unless given |
 
 ```python
-pipe = TrashPandaPipeline.from_pretrained(
+pipe = TrashPandaDiffusionPipeline.from_pretrained(
     StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0", variant="fp16",
     plans={"unet": {"max_vram": "3GB"}},
 )
@@ -44,6 +44,11 @@ pipe = TrashPandaPipeline.from_pretrained(
 * **A Hub repo** is fetched into the Hub's cache, with the files that are needed only (the configs, the tokenizers, and
   the weights of the variant that was asked for). A line says how many files are fetched. It needs `huggingface_hub`.
 * **The weights** of a staged component are safetensors: one file or shards with an index, plain or of a variant.
+* **The names** in the file are paired with the model's names when the pipeline is built (see [model wrappers in
+  detail](../design/model-wrappers.md)), with the rules of the component's library: the model's hook for a `diffusers`
+  component, the renaming rules of `transformers` for a `transformers` component. A file that already has every parameter
+  of the model under its own name is not paired.
+* **The staged models** are in evaluation mode.
 
 ## The staged pipeline
 
@@ -64,11 +69,13 @@ called while another one is running (a ControlNet inside a transformer) raises a
 
 | Raised | When |
 |---|---|
+| `NameMismatch` (`trash_panda.common.names`, a `ValueError`) | the names of a staged component's file do not fit its model: a weight has no tensor, a tensor has another shape than its weight, or a tensor would have to be fused or split. The message lists each problem, and nothing is loaded |
+| `NotImplementedError` | a `transformers` component has a `quantization_config`, or its file has weights in a format that is not read yet (see [transformers models](transformers.md#errors-and-warnings)) |
 | `ValueError` | `offload`, `order` or `plans` names something that is not a component of the pipeline; `offload` names a component that cannot be built from a config; there is no `model_cpu_offload_seq` and no `order`; no component can be staged; `preload` has an unknown key; a staged component is also passed in `**kwargs`; `source` is neither a folder nor a repo id, or `hub=False` was given for something that is not a folder |
 | `FileNotFoundError` | a staged component has no safetensors weights, or none of the `variant` that was asked for (the message lists what is there); there is no `model_index.json` |
 | `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |
 | `ImportError` | `source` is a repo id and `huggingface_hub` is not installed |
-| `RuntimeError` | at load, if the file has no entry for a model weight ("model tensors were not found"). See the [roadmap](../project/roadmap.md) for the naming that is not handled |
-| `UserWarning` | a model without weights is left to the normal loading, or `pipe.to()` was called |
+| `UserWarning` | a model without weights is left to the normal loading, `pipe.to()` was called, or the renaming rules of a library could not be used (another version of the library) |
+| `FutureWarning` | `TrashPandaPipeline`, the name that `TrashPandaDiffusionPipeline` had in 0.3.0, was used |
 
 See the [limitations](../project/limitations.md#diffusers-pipelines) for what is not covered.

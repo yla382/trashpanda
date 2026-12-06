@@ -40,6 +40,10 @@ hide:
 
     A `diffusers` pipeline from the Hub or a folder, with its large components staged one at a time.
 
+- :material-chat-processing: **[Running a transformers model](guides/transformers.md)**
+
+    A `transformers` model from the Hub or a folder, with its blocks streamed through the GPU.
+
 - :material-book-open-variant: **[API reference](reference/index.md)**
 
     Every public function and class, with its parameters and defaults.

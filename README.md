@@ -116,10 +116,10 @@ VAE) run in stages, one at a time, with no other setup:
 
 ```python
 from diffusers import StableDiffusionXLPipeline
-from trash_panda.diffusers import TrashPandaPipeline
+from trash_panda.diffusers import TrashPandaDiffusionPipeline
 
-pipe = TrashPandaPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
-                                          variant="fp16")      # or a folder: "/models/sdxl-base"
+pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "stabilityai/stable-diffusion-xl-base-1.0",
+                                                   variant="fp16")      # or a folder: "/models/sdxl-base"
 image = pipe("a raccoon in a yellow raincoat").images[0]
 ```
 

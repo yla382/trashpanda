@@ -16,7 +16,7 @@ What trash-panda does not do yet, and what is out of scope for now.
 
 ## Diffusers pipelines
 
-`TrashPandaPipeline` (see [running a diffusers pipeline](../guides/diffusers.md)) stages the components of a pipeline
+`TrashPandaDiffusionPipeline` (see [running a diffusers pipeline](../guides/diffusers.md)) stages the components of a pipeline
 that are single forward passes: text encoders, the denoiser and the VAE. It has these limits:
 
 * **Pipelines that generate text with a component.** Some pipelines call `generate()` on a text model (for example
@@ -30,8 +30,37 @@ that are single forward passes: text encoders, the denoiser and the VAE. It has 
   pipeline: the first moves only the components that are not staged, and the other two raise an error
 * **Weights must be safetensors**, in the layout of a `from_pretrained` folder (one file or shards with an index, with
   or without a variant such as `fp16`)
-* **Tied weights are rebuilt by the diffusers wrapper**, not by the core: `stream_load()` fills one name of a tied pair
-  and `release()` breaks the tie, so a model used outside the wrapper has to tie them again
+* **Tied weights are rebuilt by the wrappers**, not by the core: `stream_load()` fills one name of a tied pair and
+  `release()` breaks the tie, so a model used outside the wrappers has to tie them again
+* **Tensors that renaming cannot pair** are refused: when a file keeps fused or split layers that the model's library would
+  convert, `NameMismatch` lists them and nothing is loaded. A component from `transformers` with a `quantization_config`, or
+  weights in a format that is not read yet, is refused as well (see below)
+
+## Transformers models
+
+`TrashPandaModel` (see [running a transformers model](../guides/transformers.md)) loads a `transformers` model with its weights
+streamed. It has these limits:
+
+* **Not run on a real language model yet.** The loading and the naming are tested with a stand-in library, and the text
+  encoders of SDXL run through the same code inside a diffusers pipeline. Loading a language model with `TrashPandaModel` and
+  calling `generate()` has not been run, and the tests that do it need `transformers` installed
+* **`pipeline()` and `model.to(...)`** are not handled. `pipeline()` of `transformers` calls `model.to(device)` on a model
+  whose `device` is not the one it picked, and the device that the wrapper reports by default has no index (`cuda`, where `pipeline()` picks
+  `cuda:0`). Call the model and `generate()` directly
+* **Weights that a model keeps in float32** (`_keep_in_fp32_modules`, for example the `wo` layers of a T5) are expanded to the
+  compute dtype like the others
+* **The KV cache** stays where `generate()` puts it, on the device the model runs on. The cache option of `transformers` that
+  moves it to the CPU is not connected to the offloading of the weights
+* **Weights must be safetensors called `model`**: one file, or shards with an index, of one variant. Other names, `.bin` and GGUF
+  files are not read
+* **Quantized models and some fp8 files are refused** with a message: a `quantization_config` (GPTQ, AWQ, bitsandbytes and the
+  like), block-wise fp8 scales (`weight_scale_inv`) and ComfyUI quantization (`comfy_quant`). Plain float weights and fp8 with a
+  scale per weight are read
+* **A buffer that the file lacks** (a rotary table, position ids) keeps the value that the model computed when it was built.
+  `transformers` 5 computes these in its own initialization of a model built on the meta device, and the two were not compared
+  on a model whose tables depend on its config beyond the default
+* **The class is passed in**: `TrashPandaModel.from_pretrained(AutoModelForCausalLM, "repo")`. It is not detected from the config
+* **Tokenizers and processors** are not loaded: load them with `transformers` as usual
 
 ## Planned, but not prioritized yet
 
