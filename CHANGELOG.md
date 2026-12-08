@@ -3,6 +3,30 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.3] - 2026-12-07
+### Added
+- Setting `expandable_segments` (`TRASH_PANDA_EXPANDABLE_SEGMENTS`, on by default): the first `stream_load()` turns on PyTorch's expandable segments for the CUDA allocator, so the memory one model gives back fits the tensors of the next one instead of staying cached beside them. It is left alone when `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set, and on Windows, where PyTorch does not support it. Measured on SDXL at 6 GB: 0.38 GB cached and unused when the UNet started without it, 0.02 GB with it, and a peak 0.6 GB lower
+- `BlockPlan.expands_streamed` and `BlockPlan.expands_on_gpu`: whether a block is converted to the compute dtype each time it runs when it is streamed, and when it is resident
+- `formats.stored_dtype()` and `formats.cast_at_load()`
+- Tests: `tests/offload/test_low_vram_defaults.py` (the conversion at load, the choice of resident blocks, the reserve, the pinned buffers, the cached VRAM, the allocator setting)
+
+### Changed
+- A resident block whose stored dtype takes as many bytes per value as the compute dtype (fp16 weights run in bf16, or the reverse) is converted once, when it is loaded, unless a `storage_dtype` was asked for. Before, it stayed fp16 on the GPU and was converted to a second copy every time it ran, and the planner kept no room for that copy, because it compared sizes, not dtypes. fp8 and scaled weights stay compact as before. Streamed blocks wait as stored and are converted as they run
+- The planner keeps the largest blocks on the GPU first and fills the room that is left with smaller ones, instead of the first blocks in order. Blocks of one size are still taken in order, and `resident_blocks=N` still takes the first N
+- The VRAM the planner keeps for streaming is sized by the blocks that stream: the copy of the largest of them (or, when it is converted as it runs, `stream_buffer_factor` times its converted size) and `lookahead` of them staged ahead. Before, it was sized by the largest block of the model, resident or not, so the first streamed block cost the room of the largest block (2.3 GB for the SDXL UNet). A resident block that is converted as it runs gets room for its copy too
+- Default look-ahead 0 (was 2): each streamed block is copied as it runs. No room is kept on the GPU for blocks ahead, and no pinned buffers are made or counted against the RAM budget (`ram_overhead()` and `plan()` count them only with a look-ahead)
+- Default `headroom_vram` 1.0 GB (was 1.5 GB)
+- `TrashPandaDiffusionPipeline` no longer loads the next component's GPU blocks early by default: `preload` is `{"ram": False, "vram": False}` (was `"vram": True`). That VRAM is the running component's working memory, and on a small card the running one ran out of it. `Coordinator.stage()` keeps `vram_preload=True`
+- `detect_hardware()` counts the memory PyTorch holds cached and unused as free VRAM, so a plan made after another model was released sees it
+- The plan summary says "room reserved for the block that runs" (was "room reserved for one streamed block")
+- Docs: the README and `docs/benchmarks.md` have the new SDXL results, and the settings, reference, guides, quick start, design overview and known issues give the new defaults
+
+### Notes
+- SDXL (`fp16` variant, `bf16` compute, 1024 x 1024, 20 steps) on an RTX 5070 Ti with 16 GB of RAM, no settings, 5 cold runs per mode, taking turns with accelerate: 7.17 s at 8 GB free, 7.16 s at 7 GB, 7.32 s at 6 GB, 9.69 s at 5 GB and 11.72 s at 4 GB (0.3.2: 7.51, 7.46, 11.40, 12.41 and 13.48 s). Model offloading took 8.33 to 8.37 s at 8 to 6 GB and ran out of VRAM at 5 and 4 GB; sequential offloading took 14.70 to 16.48 s. Every image was the same as with 0.3.2
+- The look-ahead and headroom defaults were measured on one card (PCIe 5) and one model at one resolution. On a slower bus, staging ahead may pay off again (`TRASH_PANDA_LOOKAHEAD=2`), and larger images need more headroom (`activation_vram` or `headroom_vram`)
+- At 4 GB, a run that converted the UNet's streamed blocks to bf16 at load was about 1.4 s faster than the new default, which keeps them as stored. Not investigated
+- Tests: 1172 passed and 36 skipped on CPU; on the GPU (in the benchmark container) 1212 passed, and 5 tests of `test_pipeline_real.py` and `test_pipeline_transformers.py` failed there with tensors on two devices, as they do with 0.3.2 in that container
+
 ## [0.3.2] - 2026-12-05
 ### Added
 - `TrashPandaModel.from_pretrained(ModelClass, source, ...)` (new package `trash_panda/transformers/`, imported as `from trash_panda.transformers import TrashPandaModel`): a `transformers` model, or an auto class such as `AutoModelForCausalLM`, whose blocks stream through the GPU. The result is an instance of the class you pass, built from its config without weights in memory, planned from the checkpoint's sizes and the free memory, loaded and given its hooks; `model.dtype` and `model.device` answer the compute dtype and the device; `model.trash_panda` holds the plan, the handle, the load report, the pairing and `release()`. The source is a folder or a Hub repo id: only the configs, the tokenizer files and the safetensors weights called `model` (one file, or shards with an index, of one variant) are fetched. The arguments are those of the diffusers pipeline (`variant`, `compute_dtype`, `device`, the Hub options) plus `key_map`, `order`, `order_file_destination` and the arguments of `plan()`

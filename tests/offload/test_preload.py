@@ -334,7 +334,10 @@ def test_ram_overhead_is_the_reserve_and_the_pinned_buffers(tiny_checkpoint):
     from trash_panda.offload.planner import _pinned_size, ram_overhead
     plan = Plan.manual(compute_dtype="fp32", streamed=["blocks.1."], resident=["blocks.0."])
     plan.blocks[1].stored_bytes = 1000
+    plan.lookahead = 2
     gpu = Hardware(vram_total=10 ** 9, vram_free=10 ** 9, ram_total=16 * 10 ** 9, ram_available=10 ** 10)
     pinned = config.current().pinned_buffers * _pinned_size(1000)
     assert ram_overhead(plan, gpu, 500) == 500 + pinned
     assert ram_overhead(plan, HARDWARE, 500) == 500                 # no GPU, no pinned buffers
+    plan.lookahead = 0
+    assert ram_overhead(plan, gpu, 500) == 500                      # nothing staged ahead, no pinned buffers

@@ -3,7 +3,8 @@
 Each tensor is read lazily from the checkpoint and placed according to its tier:
 
   normal    (not in any block)       expanded to the compute dtype on the compute device
-  gpu_raw   (resident block)         kept in its compact form on the compute device
+  gpu_raw   (resident block)         kept in its compact form on the compute device, except a float whose dtype takes
+                                     as many bytes as the compute dtype (fp16 for bf16): converted once (cast_at_load)
   ram       (streamed block)         kept in its compact form in system RAM
   disk      (disk block)             not read at all; the hooks read it from the file when needed
 
@@ -13,8 +14,11 @@ Each tensor is read lazily from the checkpoint and placed according to its tier:
 from __future__ import annotations
 
 import faulthandler
+import os
+import sys
 import threading
 import time
+import warnings
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -29,6 +33,7 @@ from .checkpoint import Checkpoint, name_resolver
 from .formats import (
     SCALE_SUFFIX,
     Kind,
+    cast_at_load,
     classify,
     expand,
     is_fp8,
@@ -152,6 +157,32 @@ def _enable_faulthandler() -> None:
         pass
 
 
+_allocator_set = False
+
+
+def _enable_expandable_segments() -> None:
+    """Let PyTorch's CUDA allocator grow its segments instead of caching blocks of fixed sizes. A pipeline frees one model
+    and loads the next; with fixed segments, the memory the first one gave back often does not fit the tensors of the
+    next one, and the allocator reserves new memory beside it (SDXL at 6 GB: 0.38 GB cached and unused when the UNet
+    started, a peak 0.6 GB higher). Done once, and only when TRASH_PANDA_EXPANDABLE_SEGMENTS is on, CUDA is there, the user
+    has not configured the allocator (PYTORCH_CUDA_ALLOC_CONF or PYTORCH_ALLOC_CONF), and not on Windows, where PyTorch
+    does not support it. Segments made before this keep their kind."""
+    global _allocator_set
+    if _allocator_set:
+        return
+    _allocator_set = True
+    if (not config.current().expandable_segments or not torch.cuda.is_available() or sys.platform == "win32"
+            or os.environ.get("PYTORCH_CUDA_ALLOC_CONF") or os.environ.get("PYTORCH_ALLOC_CONF")):
+        return
+    setter = getattr(torch._C, "_accelerator_setAllocatorSettings", None) or torch.cuda.memory._set_allocator_settings
+    try:
+        with warnings.catch_warnings():                     # the older name warns that it is deprecated
+            warnings.simplefilter("ignore", FutureWarning)
+            setter("expandable_segments:True")
+    except (AttributeError, RuntimeError):
+        pass
+
+
 def stream_load(
     model: nn.Module,
     path,
@@ -190,6 +221,7 @@ def stream_load(
     """
     began_all = time.perf_counter()
     _enable_faulthandler()
+    _enable_expandable_segments()
     tr = _trace.loading_model()                             # the trace of the model that this thread is loading, if one is recorded
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     if plan is not None:
@@ -253,6 +285,8 @@ def stream_load(
             dest = device if tier == "gpu_raw" else "cpu"
             to_dest = copy if copy is not None and tier == "gpu_raw" else (lambda t, d: t.to(d))
             raw = to_dest(raw, dest)
+            if tier == "gpu_raw" and kind == Kind.CAST and cast_at_load(raw.dtype, cdt, sdt, scale is not None):
+                raw = raw.to(cdt)                           # once, on the device, instead of on every run (cast_at_load)
             _assign(model, target, raw)
             nbytes = raw.numel() * raw.element_size()
             if scale is not None:

@@ -112,6 +112,7 @@ nav:
       - Settings in detail: design/settings.md
       - What we measured: design/measurements.md
       - Reading the profile: design/profile.md
+  - Benchmarks: benchmarks.md
   - Project:
       - Known issues: project/known-issues.md
       - Limitations and scope: project/limitations.md

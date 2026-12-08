@@ -369,10 +369,11 @@ def test_the_plans_of_the_components_reach_their_stages(folder):
     assert len(pipe.stages.plans["unet"].resident) == 1 and len(pipe.stages.plans["vae"].resident) == 2
 
 
-def test_preload_defaults_to_the_vram_only_and_takes_ram_and_vram(folder):
-    assert make(folder).stages._flags == dict(ram_preload=False, vram_preload=True)
+def test_preload_defaults_to_nothing_and_takes_ram_and_vram(folder):
+    assert make(folder).stages._flags == dict(ram_preload=False, vram_preload=False)
     assert make(folder, preload={"ram": True, "vram": False}).stages._flags == dict(ram_preload=True, vram_preload=False)
-    assert make(folder, preload={"ram": True}).stages._flags == dict(ram_preload=True, vram_preload=True)
+    assert make(folder, preload={"ram": True}).stages._flags == dict(ram_preload=True, vram_preload=False)
+    assert make(folder, preload={"vram": True}).stages._flags == dict(ram_preload=False, vram_preload=True)
     with pytest.raises(ValueError, match=r"preload has \['both'\]"):
         make(folder, preload={"both": True})
 

@@ -144,6 +144,7 @@ def test_with_the_setting_on_the_look_ahead_stays_within_its_limits_and_the_outp
     ref, path = tiny_checkpoint
     monkeypatch.setenv("TRASH_PANDA_ADAPTIVE_LOOKAHEAD", "1")
     monkeypatch.setenv("TRASH_PANDA_LOOKAHEAD_MAX", "3")
+    monkeypatch.setenv("TRASH_PANDA_LOOKAHEAD", "2")                # the tuner starts from a look-ahead; 0 turns it off
     model = meta_model()
     stream_load(model, path, plan=_plan(), device="cuda")
     handle = install_offload(model, order=[f"blocks.{i}" for i in range(4)], profile=False)

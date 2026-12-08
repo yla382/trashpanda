@@ -21,7 +21,7 @@ from the names and sizes in the checkpoint, not from the model's code.
 | `--max-ram TEXT` | the available RAM | RAM to plan for, such as `"10GB"` |
 | `--min-free-ram TEXT` | `auto` | RAM kept free for the system: `auto` or a size such as `"2GB"` |
 | `--resident-blocks INTEGER` | as many as fit | force this many blocks onto the GPU |
-| `--headroom-vram TEXT` | `1.5GB` | VRAM kept free for activations |
+| `--headroom-vram TEXT` | `1.0GB` | VRAM kept free for activations |
 | `--compute-dtype TEXT` | `bf16` | dtype a block is expanded to when it runs |
 | `--storage-dtype TEXT` | `auto` | dtype blocks wait in: `auto`, `fp8`, ... |
 | `--no-disk` | off | keep blocks in RAM instead of reading them from disk |

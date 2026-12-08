@@ -38,17 +38,19 @@ the GPU as they run. The model cannot be used after the block.
 ## Read the plan
 
 `print(p)` shows what the planner decided, from the checkpoint's sizes and the memory that is free on your machine.
-This is the plan of a 12B diffusion model with fp8 weights on a 12 GB GPU:
+This is the plan of the SDXL UNet (fp16 weights, run in bf16) with 5.1 GB of VRAM free:
 
 ```
-Plan (auto): 32 blocks, compute dtype bfloat16
-   12 blocks resident on the GPU: 5.21 GB
-   20 blocks streamed from RAM: 7.29 GB
-  weights outside blocks (on the device): 640.3 MB
-  room reserved for one streamed block: 1.13 GB
-  room reserved for blocks staged ahead (look-ahead 2): 868.4 MB
-  VRAM budget: 10.19 GB   RAM budget: 8.41 GB
+Plan (auto): 30 blocks, compute dtype bfloat16
+    8 blocks resident on the GPU: 3.75 GB
+   22 blocks streamed from RAM: 1.25 GB
+  weights outside blocks (on the device): 128.2 MB
+  room reserved for the block that runs: 106.5 MB
+  VRAM budget: 4.00 GB   RAM budget: 14.50 GB
 ```
+
+The largest blocks are kept on the GPU first, so the blocks that stream are small, and so is the room kept for the one
+that runs.
 
 Each block is in one of three tiers:
 

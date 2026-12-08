@@ -127,7 +127,7 @@ def test_the_budgets_are_broken_down(tiny_checkpoint):
 
 def test_a_ram_budget_that_is_used_up_says_where_the_blocks_stay(tiny_checkpoint):
     _, path = tiny_checkpoint
-    result, _ = run("plan", path, "--resident-blocks", 0, "--max-ram", "1B", "--min-free-ram", "0")
+    result, _ = run("plan", path, "--resident-blocks", 0, "--max-ram", "0B", "--min-free-ram", "0")
     assert cells(result, "RAM")[1] == "0 B"
     assert cells(result, "Disk")[2] == "4 blocks that did not fit in RAM"
 

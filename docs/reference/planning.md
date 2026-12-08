@@ -14,15 +14,15 @@ Decides where each block lives. Every argument that is set overrides the automat
 | `model` | | the model on the meta device |
 | `checkpoint` | | the checkpoint path (or a `Checkpoint`) |
 | `compute_dtype` | `"bf16"` | the dtype a block is expanded to when it runs |
-| `storage_dtype` | `"auto"` | the dtype the weights wait in; `"auto"` keeps them as stored |
-| `resident_blocks` | `None` | force this many blocks (from the start) onto the GPU; `None` is as many as fit |
+| `storage_dtype` | `"auto"` | the dtype the weights wait in; `"auto"` keeps them as stored, except that a block on the GPU whose dtype takes as many bytes as the compute dtype (fp16 for bf16) is converted when it is loaded |
+| `resident_blocks` | `None` | force this many blocks (from the start) onto the GPU; `None` is as many as fit, the largest first |
 | `max_vram` | `None` | VRAM to use (default: what is free now) |
-| `headroom_vram` | `None` | VRAM kept free for activations (setting `headroom_vram`, `"1.5GB"`) |
+| `headroom_vram` | `None` | VRAM kept free for activations (setting `headroom_vram`, `"1.0GB"`) |
 | `activation_vram` | `None` | measured activation memory; replaces `headroom_vram` |
 | `max_ram` | `None` | RAM to use for streamed blocks (default: what is available now) |
 | `min_free_ram` | `None` | RAM kept free for the system (setting `min_free_ram`, `"auto"`) |
 | `allow_disk` | `True` | blocks that do not fit in RAM stay in the file instead (slow) |
-| `lookahead` | `None` | blocks staged ahead on the GPU (setting `lookahead`, `2`; `0` is off) |
+| `lookahead` | `None` | blocks staged ahead on the GPU (setting `lookahead`, `0`, which is off) |
 | `spread_disk` | `True` | put the disk blocks evenly among the others instead of at the end |
 | `hardware` | `None` | a [`Hardware`](#hardware) to plan for (default: detect this machine) |
 | `groups` | `None` | the blocks to use instead of finding them |

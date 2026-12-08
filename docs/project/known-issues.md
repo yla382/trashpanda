@@ -7,15 +7,15 @@
 * **The default RAM reserve is a rule of thumb.** `min_free_ram="auto"` keeps 8% of the machine's RAM free (between
   1 and 4 GB, so about 1.3 GB on a 16 GB machine). If your other programs use a lot of memory, or very little, set
   `min_free_ram` yourself, for example `"500MB"` or `0`
-* **The default VRAM headroom is a fixed guess.** `headroom_vram="1.5GB"` does not know how much memory your
+* **The default VRAM headroom is a fixed guess.** `headroom_vram="1.0GB"` does not know how much memory your
   activations need (it grows with image size), and measuring it is a manual step for now (see "Fitting the GPU to
   your workload"). If too many blocks are resident, Windows silently spills GPU memory into shared system memory
   and every step becomes several times slower, with no error. Pass a measured `activation_vram`, lower
   `resident_blocks`, or set "CUDA - Sysmem Fallback Policy" to "Prefer No Sysmem Fallback" in the NVIDIA Control
   Panel so it fails loudly
-* **Disk blocks are limited by the speed of the drive.** Blocks on disk are read ahead of time (two blocks ahead by
-  default, `lookahead=`), which hid about a third of the read time in testing, but a read takes much longer than
-  one block's compute on a slow drive. On the test machine's SATA SSD (about 400 MB/s measured, with 1, 2, 4 or 8
+* **Disk blocks are limited by the speed of the drive.** Blocks on disk can be read ahead of time (`lookahead=2`; the
+  default, `0`, reads each block as it runs), which hid about a third of the read time in testing, but a read takes
+  much longer than one block's compute on a slow drive. On the test machine's SATA SSD (about 400 MB/s measured, with 1, 2, 4 or 8
   reader threads alike) a plan with 11 blocks (4.1 GB) on disk took about 16 s per step, against about 9.3 s with
   every streamed block in RAM. A deeper look-ahead (4) was no better and uses more VRAM. These are single runs
 * **The first step of a model with a RAM tier is slow.** The RAM tier is mapped from the checkpoint file, so each block

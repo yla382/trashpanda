@@ -24,14 +24,19 @@ _FALSE = {"0", "false", "no", "off"}
 @dataclass(frozen=True)
 class Defaults:
     # prefetching
-    lookahead: int = 2                          # blocks ahead whose weights are copied while one computes (0 = off)
+    lookahead: int = 0                          # blocks ahead whose weights are copied while one computes (0 = off: each
+                                                # streamed block is copied as it runs, which measured faster on PCIe 5 and
+                                                # keeps no room on the GPU or pinned RAM for blocks ahead)
     pinned_buffers: int = 2                     # page-locked host buffers that blocks are copied through
     blocks_in_flight: int = 2                   # the GPU may run at most this many blocks behind the copies
     adaptive_lookahead: bool = False            # try a deeper look-ahead after the first passes, and keep it only if the passes get faster
     lookahead_max: int = 4                      # ... up to this many blocks ahead (the pinned buffers grow to match)
 
     # VRAM
-    headroom_vram: str = "1.5GB"                # VRAM kept free for activations when none was measured
+    headroom_vram: str = "1.0GB"                # VRAM kept free for activations when none was measured
+    expandable_segments: bool = True            # let PyTorch's allocator grow segments instead of caching fixed ones, so
+                                                # memory freed by one stage fits the next one's tensors (only when
+                                                # PYTORCH_CUDA_ALLOC_CONF is not set, and not on Windows)
     stream_buffer_factor: float = 1.3           # working area for a streamed block, as a multiple of its expanded size
     activation_margin_fraction: float = 0.05    # margin added to a measured activation size: this share of VRAM ...
     activation_margin_min_gb: float = 0.5       # ... but at least this many GiB

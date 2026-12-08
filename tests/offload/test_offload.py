@@ -406,7 +406,7 @@ def test_lookahead_reaches_the_prefetcher(tiny_checkpoint, monkeypatch):
     install_offload(model).remove()                                          # the default
     install_offload(model, lookahead=5).remove()
     offload_blocks(model.blocks, device="cpu", compute_dtype=torch.float32, lookahead=3).remove()
-    assert seen == [2, 5, 3]
+    assert seen == [0, 5, 3]                                                 # the plan's look-ahead, from the config: 0
 
 
 @pytest.mark.parametrize("lookahead", [0, 1, 3])

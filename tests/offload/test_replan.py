@@ -124,7 +124,8 @@ def test_blocks_that_stay_mapped_are_not_moved_to_the_gpu(tiny_checkpoint, monke
 
 
 def test_the_headroom_is_the_one_the_plan_kept_even_when_the_vram_budget_was_clamped_to_zero(tiny_checkpoint, monkeypatch):
-    # the plan counted on 100 KB, less than its default headroom of 1.5 GB, so its VRAM budget is 0
+    # the plan counted on 100 KB, less than a headroom of 1.5 GB, so its VRAM budget is 0
+    monkeypatch.setenv("TRASH_PANDA_HEADROOM_VRAM", "1.5GB")
     _, pending = _entered_with(monkeypatch, tiny_checkpoint, 10 ** 9, max_vram="100KB")
     assert pending.plan.vram_budget == 0 and pending.plan.headroom_bytes == parse_bytes("1.5GB")
     with pytest.warns(RuntimeWarning, match="2 blocks"):          # 1 GB free is less than the 1.5 GB kept back
@@ -162,22 +163,32 @@ def _blocks(*tiers):
 def test_refit_demotes_what_does_not_fit_and_keeps_a_later_block_that_does():
     p = _blocks("gpu", "gpu", "ram")
     p.blocks[1].stored_bytes = 50                                   # the second block is smaller than the first
-    p.stream_buffer_bytes, p.lookahead = 0, 0
-    assert refit_gpu_blocks(p, p.blocks, 60, 0, {"b0.", "b1."}, set()) == ([], ["b0."])
+    p.lookahead = 0
+    # 100 is kept for the copy of the block that runs (the largest that may stream), which leaves 60 for the pending blocks
+    assert refit_gpu_blocks(p, p.blocks, 160, 0, {"b0.", "b1."}, set()) == ([], ["b0."])
 
 
 def test_refit_gives_the_left_over_room_to_the_ram_blocks_in_run_order_up_to_the_first_miss():
     p = _blocks("gpu", "ram", "ram", "ram")
-    p.stream_buffer_bytes, p.lookahead = 0, 0
+    p.lookahead = 0
     p.blocks[2].stored_bytes = 500
-    assert refit_gpu_blocks(p, p.blocks, 260, 0, {"b0."}, {"b1.", "b2.", "b3."}) == (["b1."], [])    # b3 is not tried
+    # 500 is kept for b2's copy while it runs, as it still streams, which leaves 260
+    assert refit_gpu_blocks(p, p.blocks, 760, 0, {"b0."}, {"b1.", "b2.", "b3."}) == (["b1."], [])    # b3 is not tried
 
 
-def test_refit_keeps_room_for_the_stream_buffer_and_the_staged_blocks():
+def test_refit_keeps_room_for_the_block_that_runs_and_the_staged_blocks():
     p = _blocks("gpu", "ram")
-    p.stream_buffer_bytes, p.lookahead = 40, 2                      # 40 + 2 * 100 = 240 kept back
-    assert refit_gpu_blocks(p, p.blocks, 339, 0, {"b0."}, set()) == ([], ["b0."])
-    assert refit_gpu_blocks(p, p.blocks, 340, 0, {"b0."}, set()) == ([], [])
+    p.lookahead = 2                                                 # 100 for the block that runs + 2 * 100 = 300 kept back
+    assert refit_gpu_blocks(p, p.blocks, 399, 0, {"b0."}, set()) == ([], ["b0."])
+    assert refit_gpu_blocks(p, p.blocks, 400, 0, {"b0."}, set()) == ([], [])
+
+
+def test_refit_keeps_the_room_a_converted_streamed_block_needs():
+    p = _blocks("gpu", "ram")
+    p.lookahead = 0
+    p.blocks[1].expands_streamed, p.blocks[1].expanded_bytes = True, 200     # converted as it runs: 1.3 * 200 = 260
+    assert refit_gpu_blocks(p, p.blocks, 359, 0, {"b0."}, set()) == ([], ["b0."])
+    assert refit_gpu_blocks(p, p.blocks, 360, 0, {"b0."}, set()) == ([], [])
 
 
 def test_refit_keeps_the_headroom():
@@ -189,9 +200,9 @@ def test_refit_keeps_the_headroom():
 
 def test_refit_keeps_nothing_back_for_streaming_when_everything_ends_on_the_gpu():
     p = _blocks("gpu", "gpu")
-    p.stream_buffer_bytes, p.lookahead = 40, 2
-    assert refit_gpu_blocks(p, p.blocks, 200, 0, {"b0.", "b1."}, set()) == ([], [])             # no expansion: no buffer
-    # one block would be left out, so the buffer and the staged blocks (240) are needed, and then none fits
+    p.lookahead = 2
+    assert refit_gpu_blocks(p, p.blocks, 200, 0, {"b0.", "b1."}, set()) == ([], [])             # no conversion: no buffer
+    # one block would be left out, so room for the block that runs and the staged blocks (300) is needed, and then none fits
     assert refit_gpu_blocks(p, p.blocks, 199, 0, {"b0.", "b1."}, set()) == ([], ["b0.", "b1."])
     assert refit_gpu_blocks(p, p.blocks, 339, 0, {"b0.", "b1."}, set()) == ([], [])
 
@@ -200,13 +211,13 @@ def test_refit_keeps_nothing_back_for_streaming_when_everything_ends_on_the_gpu(
 
 def test_the_vram_kept_back_is_the_headroom_and_the_room_for_streaming():
     p = _blocks("gpu", "ram")
-    p.stream_buffer_bytes, p.lookahead, p.headroom_bytes = 40, 2, 1000
-    assert vram_kept_back(p) == 1000 + 40 + 2 * 100                 # blocks are outside the GPU: buffer and staged blocks
+    p.lookahead, p.headroom_bytes = 2, 1000
+    assert vram_kept_back(p) == 1000 + 100 + 2 * 100                # blocks are outside the GPU: the one that runs and the staged ones
     q = _blocks("gpu", "gpu")
-    q.stream_buffer_bytes, q.lookahead, q.headroom_bytes = 40, 2, 1000
-    assert vram_kept_back(q) == 1000                                # all on the GPU, no expansion: nothing for streaming
-    q.blocks[0].expanded_bytes = 200
-    assert vram_kept_back(q) == 1000 + 40
+    q.lookahead, q.headroom_bytes = 2, 1000
+    assert vram_kept_back(q) == 1000                                # all on the GPU, nothing converted: nothing for streaming
+    q.blocks[0].expanded_bytes, q.blocks[0].expands_on_gpu = 200, True
+    assert vram_kept_back(q) == 1000 + int(1.3 * 200)               # a resident block converted as it runs needs its copy
 
 
 def test_the_early_loader_leaves_the_kept_back_vram_free(monkeypatch):

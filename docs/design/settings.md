@@ -20,7 +20,7 @@ In bash, use `export TRASH_PANDA_PROFILE=1` and `unset TRASH_PANDA_PROFILE`.
 | Variable | Default | What it does |
 |---|---|---|
 | `TRASH_PANDA_PROFILE` | `0` | Print where loading and prefetching spent their time (see "Reading the profile") |
-| `TRASH_PANDA_LOOKAHEAD` | `2` | Blocks ahead whose weights are copied while one computes. `0` turns prefetching off |
+| `TRASH_PANDA_LOOKAHEAD` | `0` | Blocks ahead whose weights are copied while one computes. `0` turns prefetching off: each streamed block is copied as it runs, and no pinned buffers are made |
 | `TRASH_PANDA_PINNED_BUFFERS` | `2` | Page-locked host buffers that blocks are copied through |
 | `TRASH_PANDA_BLOCKS_IN_FLIGHT` | `2` | The GPU may run at most this many blocks behind the copies |
 | `TRASH_PANDA_ADAPTIVE_LOOKAHEAD` | `0` | After the first passes, try a deeper look-ahead (up to `TRASH_PANDA_LOOKAHEAD_MAX`) where the main thread waits, and a look-ahead of 1 where it does not, and keep the change only if the passes do not get slower (see "What we measured"). The staging that is no longer used is lent to the next model (see "Loading the next model while one runs"). Off by default |
@@ -33,8 +33,9 @@ In bash, use `export TRASH_PANDA_PROFILE=1` and `unset TRASH_PANDA_PROFILE`.
 | `TRASH_PANDA_RAM_RESERVE_MAX_GB` | `4.0` | With `auto`, the most RAM kept free, in GiB, however large the share above comes out |
 | `TRASH_PANDA_RAM_RESERVE_UNKNOWN_GB` | `2.0` | The reserve when the machine's RAM cannot be read |
 | `TRASH_PANDA_COMMIT_WARN_FRACTION` | `0.9` | Warn when the blocks in RAM need more than this share of the Windows commit limit |
-| `TRASH_PANDA_HEADROOM_VRAM` | `1.5GB` | VRAM kept free for activations when none was measured |
-| `TRASH_PANDA_STREAM_BUFFER_FACTOR` | `1.3` | Working area for a streamed block, as a multiple of its expanded size |
+| `TRASH_PANDA_HEADROOM_VRAM` | `1.0GB` | VRAM kept free for activations when none was measured |
+| `TRASH_PANDA_EXPANDABLE_SEGMENTS` | `1` | Let PyTorch's CUDA allocator grow its segments, so the memory one model gives back fits the next one's tensors. Only when `PYTORCH_CUDA_ALLOC_CONF` is not set, and not on Windows |
+| `TRASH_PANDA_STREAM_BUFFER_FACTOR` | `1.3` | Working area for a block that is converted to the compute dtype as it runs, as a multiple of its expanded size |
 | `TRASH_PANDA_ACTIVATION_MARGIN_FRACTION` | `0.05` | Safety margin added to a measured activation size, as a share of the VRAM. It is never smaller than the minimum below |
 | `TRASH_PANDA_ACTIVATION_MARGIN_MIN_GB` | `0.5` | The smallest safety margin added to a measured activation size, in GiB |
 | `TRASH_PANDA_VRAM_FILL_WARN_FRACTION` | `0.9` | Warn when the planned GPU use is above this share of the free VRAM |

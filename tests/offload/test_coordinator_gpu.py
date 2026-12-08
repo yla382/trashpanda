@@ -17,7 +17,7 @@ def test_every_step_that_streams_blocks_uses_the_buffers_the_first_one_pinned(ti
     ref, path = tiny_checkpoint
     # A headroom bigger than any GPU: when a preloaded model is entered, no block can be moved up to the GPU, so its
     # blocks stay streamed. (A model this small would otherwise fit on the GPU, and no block would use the pool.)
-    options = dict(compute_dtype="fp32", resident_blocks=1, min_free_ram=0, headroom_vram="64GB")
+    options = dict(compute_dtype="fp32", resident_blocks=1, min_free_ram=0, headroom_vram="64GB", lookahead=2)   # staged: the pool
     co = Coordinator(*(Step(name, meta_model, path, key=name, **options) for name in "abc"))   # own key: own activations
     x = torch.randn(3, 16, device="cuda")
     want = ref.cuda()(x)
@@ -37,7 +37,7 @@ def test_every_step_that_streams_blocks_uses_the_buffers_the_first_one_pinned(ti
 @demotes
 def test_a_second_run_through_the_same_steps_keeps_using_the_same_buffers(tiny_checkpoint):
     ref, path = tiny_checkpoint
-    options = dict(compute_dtype="fp32", resident_blocks=1, min_free_ram=0, headroom_vram="64GB")
+    options = dict(compute_dtype="fp32", resident_blocks=1, min_free_ram=0, headroom_vram="64GB", lookahead=2)   # staged: the pool
     co = Coordinator(*(Step(name, meta_model, path, key=name, **options) for name in "ab"))
     x = torch.randn(3, 16, device="cuda")
     want = ref.cuda()(x)

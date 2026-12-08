@@ -126,6 +126,26 @@ def stored_nbytes(
     return n * itemsize(storage_dtype)
 
 
+def stored_dtype(key: str, shape: Sequence[int], dtype: Optional[torch.dtype],
+                 storage_dtype: Optional[torch.dtype]) -> Optional[torch.dtype]:
+    """The dtype a tensor waits in, given the requested storage dtype (None = as stored); the same rule as stored_nbytes()."""
+    if dtype is None or not dtype.is_floating_point or is_fp8(dtype) or storage_dtype is None:
+        return dtype
+    if is_fp8(storage_dtype):
+        return storage_dtype if should_quantize(key, shape) else dtype
+    return storage_dtype
+
+
+def cast_at_load(dtype: Optional[torch.dtype], compute_dtype: torch.dtype, storage_dtype: Optional[torch.dtype],
+                 has_scale: bool) -> bool:
+    """True when a tensor of a resident block is converted to `compute_dtype` once, as it is loaded, instead of each time
+    its block runs: a float that is not fp8 and has no scale, whose dtype is not the compute dtype but takes as many bytes
+    per value (fp16 and bf16), when no storage dtype was asked for. Its stored form would save no memory, and converting it
+    on every run costs time and a second copy of the block on the GPU while it runs."""
+    return (storage_dtype is None and dtype is not None and dtype.is_floating_point and not is_fp8(dtype)
+            and not has_scale and dtype != compute_dtype and itemsize(dtype) == itemsize(compute_dtype))
+
+
 def expanded_nbytes(shape: Sequence[int], dtype: Optional[torch.dtype], compute_dtype: torch.dtype) -> int:
     """Bytes a tensor occupies once expanded to the compute dtype."""
     n = _numel(shape)

@@ -22,7 +22,7 @@ Two options are arguments of `stage()`, not settings: `overlap=True`, and `order
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `lookahead` | `2` | blocks ahead whose weights are copied while one computes (`0` turns prefetching off) |
+| `lookahead` | `0` | blocks ahead whose weights are copied while one computes (`0` turns prefetching off: each streamed block is copied as it runs) |
 | `pinned_buffers` | `2` | page-locked host buffers that blocks are copied through |
 | `blocks_in_flight` | `2` | the GPU may run at most this many blocks behind the copies |
 | `adaptive_lookahead` | `false` | try a deeper look-ahead after the first passes, and keep it only if the passes get faster |
@@ -32,8 +32,9 @@ Two options are arguments of `stage()`, not settings: `overlap=True`, and `order
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `headroom_vram` | `"1.5GB"` | VRAM kept free for activations when none was measured |
-| `stream_buffer_factor` | `1.3` | working area for a streamed block, as a multiple of its expanded size |
+| `headroom_vram` | `"1.0GB"` | VRAM kept free for activations when none was measured |
+| `stream_buffer_factor` | `1.3` | working area for a block converted to the compute dtype as it runs, as a multiple of its expanded size |
+| `expandable_segments` | `true` | let PyTorch's CUDA allocator grow its segments (only when `PYTORCH_CUDA_ALLOC_CONF` is not set, and not on Windows) |
 | `activation_margin_fraction` | `0.05` | margin added to a measured activation size: this share of the VRAM ... |
 | `activation_margin_min_gb` | `0.5` | ... but at least this many GiB |
 | `vram_fill_warn_fraction` | `0.9` | warn when the planned GPU use is above this share of the VRAM the plan was made for |

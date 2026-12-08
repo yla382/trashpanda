@@ -19,8 +19,10 @@ def clean_environment(monkeypatch):
 
 def test_the_shipped_defaults_are_the_values_the_library_used_before_the_config_existed():
     d = config.DEFAULTS
-    assert (d.lookahead, d.pinned_buffers, d.blocks_in_flight) == (2, 2, 2)
-    assert (d.headroom_vram, d.stream_buffer_factor) == ("1.5GB", 1.3)
+    # look-ahead 0 and 1.0 GB of headroom since the low-VRAM measurements (SDXL at 6, 5 and 4 GB); before, 2 and 1.5 GB
+    assert (d.lookahead, d.pinned_buffers, d.blocks_in_flight) == (0, 2, 2)
+    assert (d.headroom_vram, d.stream_buffer_factor) == ("1.0GB", 1.3)
+    assert d.expandable_segments is True
     assert (d.activation_margin_fraction, d.activation_margin_min_gb) == (0.05, 0.5)
     assert d.vram_fill_warn_fraction == 0.9
     assert (d.min_free_ram, d.ram_reserve_fraction) == ("auto", 0.08)
@@ -78,9 +80,9 @@ def test_current_is_read_when_it_is_called_not_when_the_library_is_imported(monk
 def test_plan_takes_its_defaults_from_the_config(tiny_checkpoint, monkeypatch):
     _, path = tiny_checkpoint
     machine = Hardware(vram_total=10 ** 9, vram_free=10 ** 9, ram_total=10 ** 9, ram_available=10 ** 9)
-    assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine).lookahead == 2
-    monkeypatch.setenv("TRASH_PANDA_LOOKAHEAD", "0")
     assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine).lookahead == 0
+    monkeypatch.setenv("TRASH_PANDA_LOOKAHEAD", "2")
+    assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine).lookahead == 2
     assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine, lookahead=3).lookahead == 3   # an argument wins
 
 
@@ -88,9 +90,9 @@ def test_headroom_vram_from_the_config_is_used_unless_an_argument_is_given(tiny_
     _, path = tiny_checkpoint
     machine = Hardware(vram_total=4 * _GB, vram_free=4 * _GB, ram_total=10 ** 9, ram_available=10 ** 9)
     base = plan(meta_model(), path, compute_dtype="fp32", hardware=machine)
-    assert base.vram_budget == 4 * _GB - int(1.5e9)
-    monkeypatch.setenv("TRASH_PANDA_HEADROOM_VRAM", "1GB")
-    assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine).vram_budget == 4 * _GB - int(1e9)
+    assert base.vram_budget == 4 * _GB - int(1e9)
+    monkeypatch.setenv("TRASH_PANDA_HEADROOM_VRAM", "1.5GB")
+    assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine).vram_budget == 4 * _GB - int(1.5e9)
     assert plan(meta_model(), path, compute_dtype="fp32", hardware=machine, headroom_vram=0).vram_budget == 4 * _GB
 
 

@@ -15,7 +15,7 @@ from .report import fmt_bytes
 @dataclass
 class Hardware:
     vram_total: int = 0
-    vram_free: int = 0
+    vram_free: int = 0                          # free on the device, plus what PyTorch holds cached in this process unused
     ram_total: int = 0
     ram_available: int = 0
     commit_available: Optional[int] = None      # Windows: how much more the system will let processes commit
@@ -132,7 +132,9 @@ def detect_hardware(device_index: int = 0) -> Hardware:
         hw.device = "cuda"
         props = torch.cuda.get_device_properties(device_index)
         free, total = torch.cuda.mem_get_info(device_index)
-        hw.vram_total, hw.vram_free = int(total), int(free)
+        # what this process's allocator holds without using it can be used too: the driver counts it as taken
+        cached = torch.cuda.memory_reserved(device_index) - torch.cuda.memory_allocated(device_index)
+        hw.vram_total, hw.vram_free = int(total), int(free) + max(int(cached), 0)
         hw.gpu_name = props.name
         hw.compute_capability = (props.major, props.minor)
         hw.bf16_supported = bool(torch.cuda.is_bf16_supported())

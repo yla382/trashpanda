@@ -113,7 +113,7 @@ def test_partial_gpu_residency_follows_the_budget(tiny_checkpoint):
     _, path = tiny_checkpoint
     probe = auto(path, hw(10 ** 9, 10 ** 9))
     block = probe.blocks[0].stored_bytes
-    vram = probe.other_bytes + probe.stream_buffer_bytes + 2 * block + 8      # room for exactly two blocks
+    vram = probe.other_bytes + block + 2 * block + 8      # room for exactly two blocks, and the copy of the one that runs
     p = auto(path, hw(vram, 10 ** 9))
     assert [b.tier for b in p.blocks] == [Tier.GPU, Tier.GPU, Tier.RAM, Tier.RAM]
 
@@ -211,7 +211,7 @@ def test_bigger_activations_leave_fewer_resident_blocks(tiny_checkpoint):
     _, path = tiny_checkpoint
     probe = auto(path, hw(10 ** 9, 10 ** 9))
     block = probe.blocks[0].stored_bytes
-    base = probe.other_bytes + probe.stream_buffer_bytes
+    base = probe.other_bytes + block                                # the weights outside the blocks and the copy of the one that runs
     vram_free = _GB // 2 + 1000 + base + 2 * block + 8              # room for two blocks when activations are 1000 bytes
     hardware = Hardware(vram_total=_GB, vram_free=vram_free, ram_total=10 ** 9, ram_available=10 ** 9)
 
@@ -225,8 +225,10 @@ def test_pinned_buffers_are_subtracted_from_the_ram_budget(tiny_checkpoint):
     _, path = tiny_checkpoint
     largest = max(b.stored_bytes for b in auto(path, hw(0, 10 ** 9)).blocks)
     hardware = machine(16 * _GB, 10 * _GB, vram_free=1)                # a GPU is present, with almost no room on it
-    p = plan_with(path, hardware, resident_blocks=0, min_free_ram=0)   # every block is off the GPU
+    p = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, lookahead=2)   # every block is off the GPU
     assert p.ram_budget == 10 * _GB - _PINNED_BUFFERS * _pinned_size(largest)
+    q = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, lookahead=0)
+    assert q.ram_budget == 10 * _GB                                    # nothing staged ahead, so nothing is pinned
 
 
 def test_pinned_size_rounds_up_to_the_next_power_of_two():
@@ -242,7 +244,7 @@ def test_pinned_buffers_are_counted_at_the_rounded_size(tiny_checkpoint, monkeyp
     largest = max(b.stored_bytes for b in auto(path, hw(0, 10 ** 9)).blocks)
     monkeypatch.setattr("trash_panda.offload.planner._pinned_size", lambda n: n + 1000)   # a size that cannot be mistaken for the raw one
     hardware = machine(16 * _GB, 10 * _GB, vram_free=1)
-    p = plan_with(path, hardware, resident_blocks=0, min_free_ram=0)
+    p = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, lookahead=2)
     assert p.ram_budget == 10 * _GB - _PINNED_BUFFERS * (largest + 1000)
 
 
@@ -275,11 +277,11 @@ def test_pinned_memory_a_shared_pool_holds_is_not_kept_back_twice(tiny_checkpoin
     largest = max(b.stored_bytes for b in auto(path, hw(0, 10 ** 9)).blocks)
     size = _pinned_size(largest)
     hardware = machine(16 * _GB, 10 * _GB, vram_free=1)
-    half = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, pinned_held=[size, size // 2])
+    half = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, lookahead=2, pinned_held=[size, size // 2])
     assert half.ram_budget == 10 * _GB - (size - size // 2)                # only what the pool still has to grow by
-    enough = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, pinned_held=[size] * _PINNED_BUFFERS)
+    enough = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, lookahead=2, pinned_held=[size] * _PINNED_BUFFERS)
     assert enough.ram_budget == 10 * _GB                                   # a pool that is big enough costs nothing more
-    uneven = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, pinned_held=[10 * size, size // 2])
+    uneven = plan_with(path, hardware, resident_blocks=0, min_free_ram=0, lookahead=2, pinned_held=[10 * size, size // 2])
     assert uneven.ram_budget == 10 * _GB - (size - size // 2)              # a big buffer does not pay for a small one
 
 
@@ -287,6 +289,7 @@ def test_ram_overhead_counts_only_the_growth_of_a_shared_pool():
     from trash_panda.offload.planner import ram_overhead
     p = Plan.manual(compute_dtype="fp32", streamed=["blocks.1."], resident=["blocks.0."])
     p.blocks[1].stored_bytes = 1000
+    p.lookahead = 2
     gpu = Hardware(vram_total=10 ** 9, vram_free=10 ** 9, ram_total=16 * 10 ** 9, ram_available=10 ** 10)
     assert ram_overhead(p, gpu, 500, [1024, 1000]) == 500 + 24
     assert ram_overhead(p, gpu, 500, [1024, 1024]) == 500
@@ -297,7 +300,7 @@ def test_the_lookahead_reserves_vram_for_the_staged_blocks(tiny_checkpoint):
     _, path = tiny_checkpoint
     probe = auto(path, hw(10 ** 9, 10 ** 9))
     block = probe.blocks[0].stored_bytes
-    vram = probe.other_bytes + probe.stream_buffer_bytes + 2 * block + 8      # room for exactly two resident blocks
+    vram = probe.other_bytes + block + 2 * block + 8      # room for exactly two resident blocks and the copy of the one that runs
     assert [b.tier for b in auto(path, hw(vram, 10 ** 9), lookahead=0).blocks] == [Tier.GPU, Tier.GPU, Tier.RAM, Tier.RAM]
     one = auto(path, hw(vram, 10 ** 9), lookahead=1)
     assert [b.tier for b in one.blocks] == [Tier.GPU, Tier.RAM, Tier.RAM, Tier.RAM]    # one block's room went to staging

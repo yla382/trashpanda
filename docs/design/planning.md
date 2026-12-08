@@ -26,7 +26,7 @@ offload_blocks(model.blocks, device="cuda", compute_dtype=torch.bfloat16)
 ## Fitting the GPU to your workload
 
 How many blocks can stay on the GPU depends on how much memory your activations need, which grows with image
-size and cannot be known before the model runs. By default the planner keeps a fixed `headroom_vram="1.5GB"` free.
+size and cannot be known before the model runs. By default the planner keeps a fixed `headroom_vram="1.0GB"` free.
 To use a measured value instead, run your real call once and read the peak:
 
 ```python

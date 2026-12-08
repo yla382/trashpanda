@@ -45,8 +45,9 @@ def test_the_profile_stays_off(tiny_checkpoint):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-def test_the_wait_for_staged_blocks_is_measured_without_the_profile(tiny_checkpoint):
+def test_the_wait_for_staged_blocks_is_measured_without_the_profile(tiny_checkpoint, monkeypatch):
     _, path = tiny_checkpoint
+    monkeypatch.setenv("TRASH_PANDA_LOOKAHEAD", "2")                # blocks are staged ahead only with a look-ahead
     prefetcher = _run(path, "cuda", passes=3)
     assert prefetcher.profile is False and not prefetcher.stats
     assert len(prefetcher.pass_waits) == 2

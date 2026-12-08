@@ -20,7 +20,7 @@ built from their configs with no weights in memory, and the other components loa
 | `offload` | `None` | the names of the components to stage. `None` stages the models that `model_cpu_offload_seq` names and that have safetensors weights; one of them without weights is left to the normal loading, with a warning. With a list, a name that cannot be staged is an error |
 | `order` | `None` | the names in the order they run. `None` uses `model_cpu_offload_seq`. Needed when the pipeline class has none |
 | `plans` | `None` | `{component: arguments of stage()}`, for example `{"unet": {"max_vram": "3GB"}}`. See [`stage()`](stages.md#trash_panda.offload.stage.stage) and [`plan()`](planning.md#trash_panda.offload.planner.plan) |
-| `preload` | `None` | `{"ram": bool, "vram": bool}`, what is prepared for the next component while one runs. `None` is `{"ram": False, "vram": True}`. `ram` reads the next component's RAM tier into memory early; `vram` loads its GPU blocks early into VRAM that is free. Any other key is an error |
+| `preload` | `None` | `{"ram": bool, "vram": bool}`, what is prepared for the next component while one runs. `None` is `{"ram": False, "vram": False}`. `ram` reads the next component's RAM tier into memory early; `vram` loads its GPU blocks early into VRAM that is free. Any other key is an error |
 | `variant` | `None` | `"fp16"` and so on, for the staged components and for the others |
 | `compute_dtype` | `"bf16"` | the dtype the staged components are expanded to and run in. A `compute_dtype` in `plans` overrides it for that component |
 | `device` | `None` | where the staged components run. `None` is CUDA if there is one, else the CPU |

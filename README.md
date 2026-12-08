@@ -205,32 +205,23 @@ Measurements on one machine, and a script to reproduce them with SDXL, are in [B
 [examples/](examples/). They are single runs on a Windows desktop whose free memory changes from run to run, so they
 are indicative only, and they do not show that trash-panda is faster than the other tools.
 
-### SDXL with 8 GB of free VRAM (Linux, repeated cold runs)
+### SDXL
 
-One SDXL base 1.0 image (1024 x 1024, 20 steps, seed 1234, bf16 compute from the fp16 weights, VAE tiling on), made
-by the diffusers pipeline wrapper and by the diffusers pipeline with each of accelerate's offloading options. Each
-mode ran 10 times. Every run was a fresh process with the model's files evicted from the page cache first, and the
-modes took turns. Times are load plus the first image (no warm-up).
+One SDXL base 1.0 image (1024 x 1024, 20 steps) on an RTX 5070 Ti with 16 GB of RAM, made with trash-panda and with
+Hugging Face's diffusers pipeline, on its own and with each of Hugging Face accelerate's offloading options. The memory
+limits are set from outside the tools (a Docker container with lxcfs, and a process holding VRAM), and neither tool is
+told them. Average total time (load plus the first image) over cold runs of each mode. The first three modes were
+measured together with trash-panda 0.3.3, 5 runs of each, taking turns:
 
-| Mode | Settings | Finished | Total (s), avg (min to max) | Peak VRAM (GB) | Peak RAM (GB) |
-|---|---|---|---|---|---|
-| trash-panda (`TrashPandaDiffusionPipeline`) | none | 10 of 10 | 7.51 (7.46 to 7.62) | 7.14 | 6.36 |
-| `enable_model_cpu_offload()` | none | 10 of 10 | 8.39 (8.29 to 8.51) | 6.12 | 11.88 |
-| `enable_sequential_cpu_offload()` | none | 10 of 10 | 14.91 (14.81 to 15.03) | 2.62 | 12.03 |
-| UNet device map (`infer_auto_device_map` + `dispatch_model`) | none | 0 of 10 (out of VRAM) | | | |
-| UNet device map | 3 GB of VRAM kept free, tuned by hand | 10 of 10 | 13.32 (13.21 to 13.44) | 7.52 | 12.16 |
-| `.to("cuda")`, no offloading | none | 0 of 10 (out of VRAM) | | | |
+| Free VRAM | trash-panda (5 runs) | accelerate: model offload (5 runs) | accelerate: sequential offload (5 runs) | accelerate: device map (10 runs) | accelerate: device map, tuned (10 runs) | diffusers `.to("cuda")` (10 runs) |
+|---|---|---|---|---|---|---|
+| 8 GB | **7.17 s** | 8.37 s | 14.70 s | out of VRAM | 13.32 s | out of VRAM |
+| 7 GB | **7.16 s** | 8.33 s | 14.75 s | out of VRAM | 13.27 s | out of VRAM |
+| 6 GB | **7.32 s** | 8.36 s | 15.13 s | out of VRAM | 13.50 s | out of VRAM |
+| 5 GB | **9.69 s** | out of VRAM | 16.48 s | 13.66 s | 13.66 s (no tuning needed) | out of VRAM |
+| 4 GB | **11.72 s** | out of VRAM | 15.98 s | failed | no setting worked | out of VRAM |
 
-All the runs that finished made the same image.
-
-**Setup.** RTX 5070 Ti (16 GB) with a process holding VRAM so that about 8.2 to 8.5 GB was free at the start of each
-run; a Docker container limited to 16 GB of RAM, shown to the tools through lxcfs; model files on an NVMe drive with
-no read limit; Linux, NVIDIA driver 595.99.02, PyTorch 2.11.0 (CUDA 12.8), diffusers 0.43.0, transformers 5.26.0,
-accelerate 1.16.0 (installed only for the accelerate modes), trash-panda 0.3.2. Neither tool was told a memory limit;
-each planned from what it saw.
-
-With 8 GB free, trash-panda kept every block on the GPU, so this setting does not yet test its streaming. Results
-with less VRAM and other specs will be added.
+Results with other models and machines will be added.
 
 ## Development
 

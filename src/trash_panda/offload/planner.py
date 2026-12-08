@@ -17,7 +17,7 @@ import torch.nn as nn
 from . import config
 from .blocks import BlockGroup, find_blocks
 from .checkpoint import Checkpoint, name_resolver
-from .formats import expanded_nbytes, parse_dtype, stored_nbytes
+from .formats import cast_at_load, expanded_nbytes, is_fp8, parse_dtype, stored_dtype, stored_nbytes
 from .hardware import Hardware, detect_hardware
 from .report import fmt_bytes
 
@@ -45,6 +45,8 @@ class BlockPlan:
     tier: Tier = Tier.RAM
     stored_bytes: int = 0           # size while waiting (compact form)
     expanded_bytes: int = 0         # size once expanded to the compute dtype
+    expands_streamed: bool = False  # converted to the compute dtype each time it runs when it is streamed
+    expands_on_gpu: bool = False    # ... and when it is resident (kept compact on the GPU: fp8, or a storage dtype that was asked for)
 
 
 @dataclass
@@ -53,7 +55,7 @@ class Plan:
     compute_dtype: torch.dtype = torch.bfloat16
     storage_dtype: Optional[torch.dtype] = None
     other_bytes: int = 0                 # weights outside any block (kept expanded on the device)
-    stream_buffer_bytes: int = 0         # room for one expanded streamed block (+ temporaries)
+    stream_buffer_bytes: int = 0         # room for the block that runs: a streamed block's copy, or a converted copy (+ temporaries)
     staging_bytes: int = 0               # room for the blocks staged on the device ahead of time
     lookahead: int = field(default_factory=lambda: config.current().lookahead)   # how many blocks ahead they are staged
     vram_budget: int = 0
@@ -133,7 +135,7 @@ class Plan:
         if self.other_bytes:
             lines.append(f"  weights outside blocks (on the device): {fmt_bytes(self.other_bytes)}")
         if self.stream_buffer_bytes:
-            lines.append(f"  room reserved for one streamed block: {fmt_bytes(self.stream_buffer_bytes)}")
+            lines.append(f"  room reserved for the block that runs: {fmt_bytes(self.stream_buffer_bytes)}")
         if self.staging_bytes:
             lines.append(f"  room reserved for blocks staged ahead (look-ahead {self.lookahead}): {fmt_bytes(self.staging_bytes)}")
         if self.vram_budget:
@@ -227,17 +229,37 @@ def ram_overhead(p: Plan, hw: Hardware, min_free_ram: Union[None, int, str] = No
     else:
         reserve = parse_bytes(min_free_ram) or 0
     streamed = max((b.stored_bytes for b in p.blocks if b.tier != Tier.GPU), default=0)
-    pinned = _pinned_growth(cfg.pinned_buffers, streamed, pinned_held) if hw.vram_total else 0
+    pinned = _pinned_growth(cfg.pinned_buffers, streamed, pinned_held) if hw.vram_total and int(p.lookahead) > 0 else 0
     return reserve + pinned
 
 
-def _stream_reserves(p: Plan) -> Tuple[int, int]:
-    """(small, full): the VRAM a plan keeps for streaming blocks when everything is on the GPU (the buffer, only if the
-    blocks are expanded when they run) and when some blocks are outside it (the buffer and the staged blocks)."""
-    max_stored = max((b.stored_bytes for b in p.blocks), default=0)
-    needs_expand = any(b.stored_bytes != b.expanded_bytes for b in p.blocks)
-    return (p.stream_buffer_bytes if needs_expand else 0,
-            p.stream_buffer_bytes + max(int(p.lookahead), 0) * max_stored)
+def _reserve(resident: Sequence[BlockPlan], streamed: Sequence[BlockPlan], lookahead: int,
+             factor: Optional[float] = None) -> Tuple[int, int]:
+    """(buffer, staging): the VRAM a plan keeps besides its resident weights, when `resident` are on the GPU and
+    `streamed` are not. Only one block runs at a time, so the buffer is the room of the block that needs the most while
+    it runs:
+      a resident block that is converted each time it runs (kept compact on the GPU) needs its converted copy;
+      a streamed block needs its copy on the GPU, or, when it is converted as it runs, its converted copy and the
+      temporaries of the conversion (`factor` times the converted size, config.stream_buffer_factor).
+    The staging is `lookahead` blocks of the largest streamed size, the blocks copied ahead of time. Nothing is kept for
+    streaming when nothing is streamed."""
+    factor = config.current().stream_buffer_factor if factor is None else factor
+    buffer = max((int(b.expanded_bytes * factor) for b in resident if b.expands_on_gpu), default=0)
+    if not streamed:
+        return buffer, 0
+    running = max(int(b.expanded_bytes * factor) if b.expands_streamed else b.stored_bytes for b in streamed)
+    return max(buffer, running), max(int(lookahead), 0) * max(b.stored_bytes for b in streamed)
+
+
+def _stream_reserves(p: Plan, could_stream: Iterable[str] = ()) -> Tuple[int, int]:
+    """(small, full): the VRAM plan `p` keeps besides its resident weights when every block is on the GPU, and when the
+    blocks outside the GPU (and those in `could_stream`, prefixes of blocks that may yet be moved off it) are streamed."""
+    extra = set(could_stream)
+    streamed = [b for b in p.blocks if b.tier != Tier.GPU or b.prefix in extra]
+    resident = [b for b in p.blocks if b.tier == Tier.GPU and b.prefix not in extra]
+    small = sum(_reserve(p.blocks, (), p.lookahead))
+    full = sum(_reserve(resident, streamed, p.lookahead)) if streamed else small
+    return small, full
 
 
 def vram_kept_back(p: Plan) -> int:
@@ -263,7 +285,7 @@ def refit_gpu_blocks(
     can"). What is left after the pending blocks is given to the promotable ones, in run order, up to the first that does
     not fit. Room is kept for the buffer and the staged blocks of the streamed blocks (none if everything ends on the
     GPU). Returns (promoted, demoted) as lists of prefixes. The plan is not changed."""
-    small, full = _stream_reserves(p)
+    small, full = _stream_reserves(p, could_stream=pending)
     streamed_now = any(b.tier != Tier.GPU for b in p.blocks)
 
     def walk(reserve: int) -> Tuple[List[str], List[str]]:
@@ -315,14 +337,16 @@ def plan(
     Arguments left as None take their default from config (see config.py, which also lists the TRASH_PANDA_<NAME>
     environment overrides).
 
-    resident_blocks  force this many blocks (from the start) to be GPU-resident instead of "as many as fit"
+    resident_blocks  force this many blocks (from the start) to be GPU-resident instead of "as many as fit". Without it,
+                     the largest blocks are kept first, and smaller ones fill the room that is left
     max_vram         VRAM to use (default: what is free right now)
-    headroom_vram    VRAM kept free for activations, the CUDA context and other programs (default "1.5GB")
+    headroom_vram    VRAM kept free for activations, the CUDA context and other programs (default "1.0GB")
     activation_vram  measured GPU memory the activations need (see measure_activation_vram); replaces headroom_cram
     max_ram          RAM to use for streamed blocks (default: what is available right now)
     min_free_ram     RAM kept free for the operating system and other programs ("auto": 8% of the machine's RAM, 1 to 4GB)
     allow_disk       blocks that do not fit in RAM stay in the checkpoint file (slow) instead of RAM
-    lookahead        how many blocks ahead the next weights are staged on the GPU(0 turns prefetching off); the plan leaves room for them
+    lookahead        how many blocks ahead the next weights are staged on the GPU (default 0: each streamed block is copied as
+                     it runs, and no pinned buffers are made); the plan leaves room for them
     spread_disk      put the disk blocks evenly among the others instead of at the end, so reads can overlap with compute
     key_map          checkpoint key -> model name, a dict or a function (same as stream_load)
     skip_prefixes    model entries with these prefixes are left out: not sized, not counted (same as stream_load)
@@ -357,13 +381,20 @@ def plan(
             if not keys:
                 warnings.append(f"No checkpoint tensors found for block '{prefix}'.")
             stored = expanded = 0
+            on_gpu = streamed = False                  # converted as it runs, when resident / when streamed
             for k in keys:
                 info = ck.info(k)
                 in_block.add(k)
                 stored += stored_nbytes(k, info.shape, info.torch_dtype, info.nbytes, sdt)
                 if not _is_scale_key(k, ck) and not k.endswith(".comfy_quant"):
                     expanded += expanded_nbytes(info.shape, info.torch_dtype, cdt)
-            blocks.append(BlockPlan(prefix, Tier.RAM, stored, expanded))
+                    waits = stored_dtype(k, info.shape, info.torch_dtype, sdt)
+                    if waits is not None and waits.is_floating_point:
+                        scaled = (k + "_scale") in ck or (is_fp8(waits) and not is_fp8(info.torch_dtype))
+                        if scaled or waits != cdt:
+                            streamed = True
+                            on_gpu = on_gpu or not cast_at_load(waits, cdt, sdt, scaled)
+            blocks.append(BlockPlan(prefix, Tier.RAM, stored, expanded, expands_streamed=streamed, expands_on_gpu=on_gpu))
 
     other = 0
     for k in ck.keys():
@@ -386,33 +417,36 @@ def plan(
     if hw.vram_total == 0 and vram_cap is None:
         warnings.append("No CUDA GPU detected and no max_vram given: nothing can be placed on the GPU.")
 
-    buffer  = int(max((b.expanded_bytes for b in blocks), default=0) * cfg.stream_buffer_factor)   # expanded copy + temporaries
-    staging = max(int(lookahead), 0) * max((b.stored_bytes for b in blocks), default=0) # blocks waiting on the gPU
-    needs_expand = any(b.stored_bytes != b.expanded_bytes for b in blocks)
-
     # -- GPU-resident blocks
+    # The VRAM kept for streaming depends on which blocks stream (the largest of them, see _reserve), so a plan is checked
+    # as a whole: the resident weights, the weights outside the blocks and that reserve have to fit in the budget.
     n = len(blocks)
-    if resident_blocks is not None:
-        n_res = max(0, min(int(resident_blocks), n))
-    else:
-        everything = other + sum(b.stored_bytes for b in blocks) + (buffer if needs_expand else 0)
-        if everything <= vram_budget:
-            n_res = n
-        else:
-            room = vram_budget - other - buffer - staging
-            n_res = 0
-            for b in blocks:
-                if b.stored_bytes <= room:
-                    room -= b.stored_bytes
-                    n_res += 1
-                else:
-                    break
-    for i, b in enumerate(blocks):
-        b.tier = Tier.GPU if i < n_res else Tier.RAM
 
-    resident_bytes = sum(b.stored_bytes for b in blocks[:n_res])
-    reserved = (buffer + staging) if n_res < n else (buffer if needs_expand else 0)
-    planned = other + resident_bytes + reserved
+    def fits(chosen: Set[int]) -> bool:
+        resident = [blocks[i] for i in chosen]
+        rest = [b for i, b in enumerate(blocks) if i not in chosen]
+        return other + sum(b.stored_bytes for b in resident) + sum(_reserve(resident, rest, lookahead)) <= vram_budget
+
+    if resident_blocks is not None:
+        chosen = set(range(max(0, min(int(resident_blocks), n))))
+    elif fits(set(range(n))):
+        chosen = set(range(n))
+    else:
+        # The largest blocks first (blocks of one size in their order): a big block that stays resident saves the most
+        # copying, and streaming only small blocks keeps the room for streaming small. Blocks that do not fit are skipped
+        # and smaller ones are tried, so the budget is filled.
+        chosen = set()
+        for i in sorted(range(n), key=lambda i: -blocks[i].stored_bytes):
+            if fits(chosen | {i}):
+                chosen.add(i)
+    for i, b in enumerate(blocks):
+        b.tier = Tier.GPU if i in chosen else Tier.RAM
+
+    resident = [blocks[i] for i in sorted(chosen)]
+    rest = [b for i, b in enumerate(blocks) if i not in chosen]          # in the plan's order
+    buffer, staging = _reserve(resident, rest, lookahead)
+    resident_bytes = sum(b.stored_bytes for b in resident)
+    planned = other + resident_bytes + buffer + staging
     # What the fill share is measured against: the VRAM the plan was made for. That is the cap when one was given
     # (preload() plans for the memory a running model will give back, which is not what is free now), else the free VRAM.
     fill_base = vram_cap if vram_cap is not None else hw.vram_free
@@ -437,13 +471,13 @@ def plan(
     else:
         ram_reserve = parse_bytes(min_free_ram) or 0
    
-    # the prefetcher's pinned staging buffers: page-locked RAM that cannot be paged out, only when there is a GPU
-    largest    = max((b.stored_bytes for b in blocks[n_res:]), default=0)
-    pinned     = _pinned_growth(cfg.pinned_buffers, largest, pinned_held) if hw.vram_total else 0
+    # the prefetcher's pinned staging buffers: page-locked RAM that cannot be paged out, only when there is a GPU and the
+    # blocks are staged ahead (with look-ahead 0 each block is copied as it runs, and no pinned buffer is made)
+    largest    = max((b.stored_bytes for b in rest), default=0)
+    pinned     = _pinned_growth(cfg.pinned_buffers, largest, pinned_held) if hw.vram_total and int(lookahead) > 0 else 0
     ram_budget = (ram_cap if ram_cap is not None else hw.ram_available) - ram_reserve - pinned
     ram_budget = max(ram_budget, 0)
-    
-    rest = blocks[n_res:]
+
     if spread_disk and allow_disk:
         on_disk = _spread_disk_blocks(rest, ram_budget)
         for i, b in enumerate(rest):
@@ -481,7 +515,7 @@ def plan(
         storage_dtype=sdt,
         other_bytes=other,
         stream_buffer_bytes=buffer,
-        staging_bytes=staging if n_res < n else 0,
+        staging_bytes=staging,
         lookahead=lookahead,
         vram_budget=vram_budget,
         ram_budget=ram_budget,

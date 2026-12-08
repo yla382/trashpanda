@@ -228,9 +228,10 @@ class TrashPandaDiffusionPipeline:
         offload   the components to stage (default: the models that the pipeline's `model_cpu_offload_seq` names)
         order     the order they run in (default: `model_cpu_offload_seq`)
         plans     {component: arguments of stage() for it}, such as `{"transformer": {"resident_blocks": 12}}`
-        preload   what is prepared for the next component while one runs: `{"ram": False, "vram": True}`, which is the
+        preload   what is prepared for the next component while one runs: `{"ram": False, "vram": False}`, which is the
                   default. `ram` reads its RAM tier into memory early (slow on a SATA drive, see the measurements),
-                  `vram` loads its GPU blocks early into VRAM that is free
+                  `vram` loads its GPU blocks early into VRAM that is free (off by default: that VRAM is the running
+                  component's working memory, and on a small card the running one then runs out of it)
         variant   "fp16" and so on, for the staged components and for the others
         compute_dtype, device   the dtype the staged components are expanded to, and where they run (default: CUDA if
                   there is one)
@@ -255,7 +256,7 @@ class TrashPandaDiffusionPipeline:
         pipe = _staged_class(pipeline_class).from_pretrained(
             str(folder), **{name: component.module for name, component in components.items()}, **kwargs)
         pipe._trash_panda_stages = Stages(components, ram_preload=preload.get("ram", False),
-                                          vram_preload=preload.get("vram", True), device=device)
+                                          vram_preload=preload.get("vram", False), device=device)
         return pipe
 
 

@@ -15,7 +15,7 @@ from trash_panda.ui.load import check_trace  # noqa: E402
 @pytest.fixture
 def recorded(tiny_checkpoint, trace_file):
     _, checkpoint = tiny_checkpoint
-    with stage(meta_model, checkpoint, compute_dtype="bf16", resident_blocks=1, headroom_vram="64GB", min_free_ram=0) as (model, _p, _h):
+    with stage(meta_model, checkpoint, compute_dtype="bf16", resident_blocks=1, lookahead=2, headroom_vram="64GB", min_free_ram=0) as (model, _p, _h):
         x = torch.randn(3, 16, dtype=torch.bfloat16, device="cuda")
         for _ in range(3):
             model(x)
