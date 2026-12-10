@@ -6,9 +6,9 @@ and the memory that is free, and its repeating blocks move through the GPU as th
 which is not a dependency of trash-panda.
 
 !!! note "Status"
-    The loading and the naming are tested with a stand-in library, and the text encoders of SDXL run through the same code
-    inside a [diffusers pipeline](diffusers.md). Loading a language model with this class and calling `generate()` on it
-    has not been run on a real model yet; the tests that do it need `transformers` installed and are skipped without it.
+    `generate()` has been run through this class on one real language model, Qwen2.5-3B-Instruct, with all blocks on the GPU
+    and with most of them streamed from RAM. Other model families have not been run yet, and the tests that load a model need
+    `transformers` installed and are skipped without it.
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer

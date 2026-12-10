@@ -211,15 +211,21 @@ One SDXL base 1.0 image (1024 x 1024, 20 steps) on an RTX 5070 Ti with 16 GB of 
 Hugging Face's diffusers pipeline, on its own and with each of Hugging Face accelerate's offloading options. The memory
 limits are set from outside the tools (a Docker container with lxcfs, and a process holding VRAM), and neither tool is
 told them. Average total time (load plus the first image) over cold runs of each mode. The first three modes were
-measured together with trash-panda 0.3.3, 5 runs of each, taking turns:
+measured together with trash-panda 0.3.3, 5 runs of each, taking turns. The device map and diffusers columns come from
+an earlier measurement with 10 runs of each mode, except at 9 GB, where every mode had 5 runs:
 
-| Free VRAM | trash-panda (5 runs) | accelerate: model offload (5 runs) | accelerate: sequential offload (5 runs) | accelerate: device map (10 runs) | accelerate: device map, tuned (10 runs) | diffusers `.to("cuda")` (10 runs) |
+| Free VRAM | trash-panda | accelerate: model offload | accelerate: sequential offload | accelerate: device map | accelerate: device map, tuned | diffusers `.to("cuda")` |
 |---|---|---|---|---|---|---|
+| 9 GB | **7.18 s** | 8.44 s | 14.93 s | 7.56 s | 7.56 s (no tuning needed) | 8.08 s (4 of 5 finished) |
 | 8 GB | **7.17 s** | 8.37 s | 14.70 s | out of VRAM | 13.32 s | out of VRAM |
 | 7 GB | **7.16 s** | 8.33 s | 14.75 s | out of VRAM | 13.27 s | out of VRAM |
 | 6 GB | **7.32 s** | 8.36 s | 15.13 s | out of VRAM | 13.50 s | out of VRAM |
 | 5 GB | **9.69 s** | out of VRAM | 16.48 s | 13.66 s | 13.66 s (no tuning needed) | out of VRAM |
 | 4 GB | **11.72 s** | out of VRAM | 15.98 s | failed | no setting worked | out of VRAM |
+
+SDXL's weights total about 6.9 GB, of which the UNet is 5.14 GB. trash-panda runs one component at a time, so only
+the UNet and its working memory (about 6.0 GB at peak) have to fit: from 7 GB free up it keeps every block on the GPU
+and its time stays the same, and below that it streams part of the UNet from RAM.
 
 Results with other models and machines will be added.
 

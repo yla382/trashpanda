@@ -62,10 +62,41 @@ tries it took. A tuned number holds only for the setup it was found on.
 One image from `stabilityai/stable-diffusion-xl-base-1.0`: 1024 x 1024, 20 steps, seed 1234, the same prompt for
 every mode, bf16 compute from the fp16 weights, VAE tiling on.
 
+The weights total about 6.9 GB: the UNet 5.14 GB, text_encoder_2 1.39 GB, text_encoder 0.25 GB and the VAE 0.17 GB.
+trash-panda runs one component at a time, so what has to fit on the GPU is the largest one, the UNet, together with
+its working memory: about 6.0 GB at peak. With 7 GB or more free, it keeps every block on the GPU and its time does
+not change; with less, it streams some of the UNet's blocks from RAM.
+
 The results come from two measurements. trash-panda, model offloading and sequential offloading were measured
 together, 5 runs of each mode, taking turns, with trash-panda 0.3.3. The UNet device map
 and diffusers `.to("cuda")` rows come from an earlier measurement with 10 runs of each mode; those modes do not use
 trash-panda, and the accelerate and diffusers versions are the same.
+
+### 9 GB of free VRAM, 16 GB of RAM
+
+9.40 to 9.54 GB free at the start of each run.
+
+| Mode | Settings | Finished | Total (s), avg (min to max) | Peak VRAM (GB) | Peak RAM (GB) |
+|---|---|---|---|---|---|
+| trash-panda | none | 5 of 5 | **7.18** (7.09 to 7.25) | 6.00 | **6.44** |
+| accelerate: model offloading | none | 5 of 5 | 8.44 (8.31 to 8.70) | 6.12 | 12.28 |
+| accelerate: sequential offloading | none | 5 of 5 | 14.93 (14.81 to 15.08) | **2.67** | 11.72 |
+| accelerate: UNet device map | none | 5 of 5 | 7.56 (7.47 to 7.66) | 9.20 | 12.07 |
+| diffusers `.to("cuda")` | none | 4 of 5 (1 out of VRAM) | 8.08 (8.00 to 8.22) | 9.33 | 11.39 |
+
+All five modes here were measured with 5 runs each, with trash-panda 0.3.3. The diffusers `.to("cuda")` row is from
+a separate measurement in the same session, taking turns with trash-panda and model offloading; those two came out
+at 7.29 s and 8.48 s there.
+
+trash-panda, model offloading and sequential offloading made the same image. The device map and diffusers
+`.to("cuda")` made another one, which differs from it by at most 1 in any pixel value.
+
+* trash-panda kept all 30 of the UNet's blocks on the GPU. It still made the image fastest, mostly by loading in
+  0.37 s against about 3 s for the device map; per step, the device map was faster (0.21 s against 0.31 s).
+* The device map finished with no settings here, so it has no tuned row. A 1 GB reserve also finished.
+* diffusers `.to("cuda")` fits only just: one of the five runs ran out of VRAM.
+
+The setup is the one described under 8 GB below, apart from the free VRAM.
 
 ### 8 GB of free VRAM, 16 GB of RAM
 

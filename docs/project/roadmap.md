@@ -24,12 +24,10 @@ planned. Nothing here is promised or scheduled.
 
 ## Compatibility
 
-* **Run `TrashPandaModel` on real models.** The wrapper for `transformers` models is built (see [running a transformers
-  model](../guides/transformers.md)): it builds a model without weights, pairs the names in the file with the model's by the
-  library's own renaming (`get_model_conversion_mapping(model)`), checks the pairing, plans, loads and installs the hooks. What is
-  left is to run it on real language models and fix what that shows: `generate()`, the KV cache (the cache of `transformers`
-  can move its layers to the CPU, which is separate from the offloading of the weights), and the weights that a model keeps in
-  float32 (`_keep_in_fp32_modules`).
+* **The KV cache on a streamed model.** The cache of `transformers` can move its layers to the CPU, which is separate from
+  the offloading of the weights. How the two work together has to be tested on a real model.
+* **Weights kept in float32 (`_keep_in_fp32_modules`).** Some models keep chosen weights in float32 whatever the dtype of
+  the rest. How the planner sizes them and how the loader handles them has to be tested on a real model.
 * **`model.to(...)` and `pipeline()` of `transformers`** on a streamed model. `pipeline()` calls `model.to(device)` unless the
   model's `device` equals the one it picked, so the device that the wrapper reports needs an index, and `to()` needs to do
   nothing but warn, as it does on a [diffusers pipeline](../guides/diffusers.md).
@@ -42,42 +40,6 @@ planned. Nothing here is promised or scheduled.
   same, with the argument left out.
 * **The pipelines that call `generate()`** on one of their components, and the other limits of the [diffusers
   wrapper](limitations.md#diffusers-pipelines).
-
-## Low-rank approximation with SVD
-
-These are ideas that are still being explored. Nothing here is decided, designed in detail or scheduled.
-
-A weight matrix `W` can be stored as two smaller factors from a truncated SVD (singular value decomposition), `W ≈ A @ B` with
-rank `r`, and a layer can then compute `x @ B.T` and `@ A.T` instead of rebuilding `W`. Storage falls from `out · in` to
-`r · (out + in)`, which cuts the bytes moved between disk, RAM and the GPU, and the compute of the layer. It is lossy: how much
-quality is lost depends on the model, the layer and the rank, so it would be measured per model. It is related to the "4-bit and
-8-bit storage" item of the [limitations](limitations.md#planned-but-not-prioritized-yet), and it differs from LoRA, which stores a
-low-rank change to a weight and leaves the weight as it is.
-
-* **A command line tool to compress a checkpoint.** A command of the `trash-panda` CLI would read a safetensors file, take a
-  truncated SVD of each 2D weight, and write a new file with the two factors in place of the weight. It leaves alone the weights
-  that do not pay off (1D tensors, small layers, and any layer where `r · (out + in)` is not smaller than `out · in`), and it
-  needs a rule for the rank: a fixed rank, a size ratio, or the share of the singular values to keep, per layer. The header
-  metadata of the new file would say which layers are factored and with which rank. It costs one SVD per matrix, once. A first,
-  smaller step could be a report that only prints, for each layer, how much of the weight the top `r` singular values keep, to
-  see how compressible real models are before anything else is built.
-* **Support for running compressed checkpoints.** A factored layer is two smaller linear layers, so the model's structure has to
-  change to match the file, and the names and shapes in the file differ from the original model's. The place for this is the
-  preparation of a model (`prepare()` of the wrappers), which reads the file's metadata, swaps those layers before the names are
-  paired, and lets the planner size the blocks from the smaller file. The offload core would stay as it is, and plain PyTorch
-  runs the two products, so no special kernels are needed.
-* **Keeping what the approximation misses.** When a weight is only nearly low-rank, the factors leave a residual,
-  `R = W - A @ B`, and storing it brings the original back. In full it is as large as `W`, so it would have to be stored
-  cheaply: quantized (its values are small), sparse (only its large entries), or compressed without loss. The tiers could carry
-  both parts: the small factors waiting in the GPU tier for a fast approximate path, and the residual in RAM or on disk, read only
-  where an exact result is wanted. A record of the error of each layer, such as the size of the residual against the weight,
-  could be written into the metadata of the converted file, so that it is clear which layers were compressed hard and which
-  were left alone.
-* **Open questions.** How to choose the rank per layer; whether plain SVD of each weight keeps enough quality (methods that
-  take the layer's inputs into account, with calibration data, are known to do better, and are a larger project); the dtype of
-  the factors, and how it combines with fp8 storage; and training or fine-tuning with factored weights. To our knowledge
-  `transformers` and `diffusers` have no checkpoint format for weights compressed this way after training, so the format, the
-  conversion and the loader would be trash-panda's own.
 
 ## Reliability and project
 

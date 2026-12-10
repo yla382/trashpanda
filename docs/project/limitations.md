@@ -4,9 +4,6 @@ What trash-panda does not do yet, and what is out of scope for now.
 
 ## What it does not do (yet)
 
-* full overlap of reading and computing for disk blocks: blocks waiting in RAM and on disk are prefetched through
-  pinned buffers by a background thread, two blocks ahead by default, but the drive's speed sets a floor that no
-  amount of prefetching removes (see "Known issues")
 * Macs and other non-NVIDIA GPUs: the prefetching (a second CUDA stream, events and pinned buffers) is CUDA-only.
   On a Mac the library should fall back to the CPU, with plain copies and no prefetching, but this has not been tested
   on a Mac yet, and the Apple GPU (`mps`) has not been tried at all. A Mac's CPU and GPU also share one memory pool,
@@ -41,9 +38,10 @@ that are single forward passes: text encoders, the denoiser and the VAE. It has 
 `TrashPandaModel` (see [running a transformers model](../guides/transformers.md)) loads a `transformers` model with its weights
 streamed. It has these limits:
 
-* **Not run on a real language model yet.** The loading and the naming are tested with a stand-in library, and the text
-  encoders of SDXL run through the same code inside a diffusers pipeline. Loading a language model with `TrashPandaModel` and
-  calling `generate()` has not been run, and the tests that do it need `transformers` installed
+* **Run on one real language model so far.** `generate()` has been run through `TrashPandaModel` on Qwen2.5-3B-Instruct, with
+  every block on the GPU and with 29 of its 36 blocks streamed from RAM, and gave the same text both times. The loading and the
+  naming are also tested with a stand-in library, and the text encoders of SDXL run through the same code inside a diffusers
+  pipeline. Other model families have not been run, and the tests that load a model need `transformers` installed
 * **`pipeline()` and `model.to(...)`** are not handled. `pipeline()` of `transformers` calls `model.to(device)` on a model
   whose `device` is not the one it picked, and the device that the wrapper reports by default has no index (`cuda`, where `pipeline()` picks
   `cuda:0`). Call the model and `generate()` directly
@@ -97,8 +95,5 @@ direction, or come after it. They are planned, but not prioritized yet:
 * **Cheaper expansion**: reuse preallocated buffers and fuse the fp8 to bf16 conversion and scaling, instead of
   creating new tensors for every weight on every pass
 * **A cost model** that chooses between GPU, RAM and disk from measured disk and PCIe speed
-* **Logging**: an optional log through Python's `logging` module, and an optional structured file (for example
-  `TRASH_PANDA_LOG=run.jsonl`) with the plan, memory and timings of a run. The visualization and a comparison of two
-  runs could read it
 
 They will be built, in an order that follows what is needed. They are not part of the immediate plan.
