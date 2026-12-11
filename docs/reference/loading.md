@@ -63,7 +63,28 @@ The header entry of one tensor (immutable): `key`, `dtype` (a safetensors string
 ## Kind
 
 How a tensor is stored. An enum (and a `str`): `Kind.CAST` (`"cast"`, an ordinary float dtype), `Kind.FP8_SCALED`
-(`"fp8_scaled"`, fp8 with a scale tensor) and `Kind.FP8_PLAIN` (`"fp8_plain"`, fp8 without a scale).
+(`"fp8_scaled"`, fp8 with a scale tensor), `Kind.FP8_PLAIN` (`"fp8_plain"`, fp8 without a scale) and `Kind.INT8_SCALED`
+(`"int8_scaled"`, an int8 weight with a row scale and a `comfy_quant` json). `classify(dtype, has_scale, quant=None)` gives the
+kind; `quant` is the weight's `QuantInfo`, which makes it `INT8_SCALED`.
+
+## QuantInfo
+
+What the loader learns from a weight's `comfy_quant` json and the expansion needs (immutable): `group_size`, the ConvRot group
+(a power of 4 that divides the weight's input width), or `0` when the weight was not rotated.
+
+## parse_comfy_quant
+
+`parse_comfy_quant(tensor) -> dict`
+
+The json of a `<module>.comfy_quant` tensor: UTF-8 bytes stored as uint8.
+
+## quant_info
+
+`quant_info(conf, key="") -> QuantInfo`
+
+The `QuantInfo` of a `comfy_quant` json, for example `{"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 256}`.
+The options may be at the top level or in a nested `params` object, and the top level wins. A format other than
+`int8_tensorwise` raises a `NotImplementedError` that names it. The group size must be a power of 4 (4, 16, 64, 256 ...).
 
 ## parse_dtype
 
@@ -74,10 +95,28 @@ stored). An unknown name raises a `ValueError`.
 
 ## expand
 
-`expand(raw, scale, compute_dtype, device) -> torch.Tensor`
+`expand(raw, scale, compute_dtype, device, quant=None) -> torch.Tensor`
 
 Expands a stored tensor to `compute_dtype` on `device`. The compact tensor is moved first and converted there, so fewer
-bytes cross the PCIe bus. `scale` is the tensor's fp8 scale, or `None`.
+bytes cross the PCIe bus. `scale` is the tensor's fp8 scale, or `None`. With `quant` (a `QuantInfo`) the tensor is an int8
+weight and `expand_int8()` does the work.
+
+## expand_int8
+
+`expand_int8(raw, scale, compute_dtype, device, quant, chunk_bytes=268435456) -> torch.Tensor`
+
+Expands an int8 weight `[N, K]`: multiplies by the scale (one per row, or a single value) and, when `quant.group_size` is not 0,
+undoes the ConvRot rotation by multiplying each group of `group_size` input values with the Hadamard matrix. It works in
+float32 and `chunk_bytes` of rows at a time, so the temporary stays small. A missing scale, a scale of another size, or an
+input width that the group size does not divide raises a `ValueError`.
+
+## hadamard
+
+`hadamard(size, device, dtype=torch.float32) -> torch.Tensor`
+
+The normalized regular Hadamard matrix of ConvRot: the 4 x 4 matrix `[[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]]`
+multiplied with itself (Kronecker) up to `size` and divided by `sqrt(size)`. `size` must be a power of 4. The matrix is symmetric
+and orthogonal, so the one that rotated the weights also un-rotates them. The result is cached.
 
 ## quantize_fp8
 

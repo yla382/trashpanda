@@ -142,7 +142,8 @@ The other settings are listed on the [settings](reference/settings.md) page.
 
 * A model with blocks in RAM or on disk is slow on its first pass, because the blocks are read from the drive the first
   time they run. Later passes are as fast as the compute allows.
-* Adapters (LoRA and similar) are not applied, and only fp8 and ordinary float dtypes are supported.
+* Adapters (LoRA and similar) are not applied. Ordinary float dtypes, fp8 and ComfyUI int8 files (`int8_tensorwise`, with or
+  without ConvRot) are read.
 * It has been tested on one setup so far (see [known issues](project/known-issues.md)).
 
 ## Next

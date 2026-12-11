@@ -8,7 +8,7 @@ what it returns, and an example. All of them can be imported from the top level,
 |---|---|
 | [Stages and pipelines](stages.md) | `stage`, `preload`, `PendingStage`, `record_order`, `Coordinator`, `Step` |
 | [Planning](planning.md) | `plan`, `Plan`, `BlockPlan`, `Tier`, `Hardware`, `detect_hardware`, `parse_bytes`, `measure_activation_vram`, `find_blocks`, `BlockGroup`, `module_nbytes` |
-| [Loading](loading.md) | `stream_load`, `LoadReport`, `Checkpoint`, `TensorInfo`, `Kind`, `parse_dtype`, `expand`, `quantize_fp8` |
+| [Loading](loading.md) | `stream_load`, `LoadReport`, `Checkpoint`, `TensorInfo`, `Kind`, `QuantInfo`, `parse_comfy_quant`, `quant_info`, `parse_dtype`, `expand`, `expand_int8`, `hadamard`, `quantize_fp8` |
 | [Hooks and handles](handles.md) | `install_offload`, `offload_blocks`, `OffloadHandle`, `Release`, `DiskReader`, `release` |
 | [Diffusers pipelines](diffusers.md) | `TrashPandaDiffusionPipeline` (from `trash_panda.diffusers`) |
 | [Transformers models](transformers.md) | `TrashPandaModel` (from `trash_panda.transformers`) |

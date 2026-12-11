@@ -6,6 +6,9 @@ Three kinds of stored tensor are understood:
 * FP8_SCALED  float8 data plus a sibling "<key>_scale" tensor (ComfyUI "fp8 scaled" layout):
               value = fp8 * scale.
 * FP8_PLAIN   float8 data without a scale (treated as scale 1.0).
+* INT8_SCALED int8 data plus a sibling "<key>_scale" tensor and a "<module>.comfy_quant" json (ComfyUI "int8_tensorwise"):
+              value = int8 * scale (a scalar, or one per row), and with ConvRot the rows were rotated in groups of
+              `group_size` values by a Hadamard matrix, which expanding undoes (see QuantInfo and expand_int8()).
 
 Keeping the compact form while a block waits (fp8 is 1 byte, bf16 is 2) is what lets large
 models fit; expansion to the compute dtype happens on the compute device, one block at a time.
@@ -13,8 +16,10 @@ models fit; expansion to the compute dtype happens on the compute device, one bl
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from enum import Enum
-from typing import Optional, Sequence, Union
+from typing import Dict, Optional, Sequence, Union
 
 import torch
 
@@ -69,12 +74,109 @@ class Kind(str, Enum):
     CAST = "cast"
     FP8_SCALED = "fp8_scaled"
     FP8_PLAIN = "fp8_plain"
+    INT8_SCALED = "int8_scaled"
 
 
-def classify(dtype: torch.dtype, has_scale: bool) -> Kind:
+@dataclass(frozen=True)
+class QuantInfo:
+    """What the loader learns from a weight's `.comfy_quant` json and the expansion needs: `group_size` is the ConvRot group
+    (a power of 4 that divides the weight's input width), or 0 when the weight was not rotated."""
+    group_size: int = 0
+
+
+INT8_FORMAT = "int8_tensorwise"
+
+
+def _check_group_size(group_size: int) -> None:
+    n = group_size
+    while n >= 4 and n % 4 == 0:
+        n //= 4
+    if group_size < 4 or n != 1:
+        raise ValueError(f"the ConvRot group size must be a power of 4 (4, 16, 64, 256 ...), got {group_size}")
+
+
+def parse_comfy_quant(tensor: torch.Tensor) -> Dict:
+    """The json of a `<module>.comfy_quant` tensor (UTF-8 bytes stored as uint8)."""
+    return json.loads(bytes(tensor.flatten().to(torch.uint8).tolist()).decode("utf-8"))
+
+
+def quant_info(conf: Dict, key: str = "") -> QuantInfo:
+    """The QuantInfo of a `.comfy_quant` json, or NotImplementedError for a format that is not read. Options may be given at
+    the top level or in a nested "params" object; the top level wins (ComfyUI's rule)."""
+    fmt = conf.get("format")
+    if fmt != INT8_FORMAT:
+        raise NotImplementedError(
+            f"'{key}' uses the ComfyUI quantization format {fmt!r}, which this loader does not read. Float, fp8 and "
+            f"{INT8_FORMAT} (with or without ConvRot) weights are supported."
+        )
+    params = conf.get("params") or {}
+    if not bool(conf.get("convrot", params.get("convrot", False))):
+        return QuantInfo(0)
+    group_size = int(conf.get("convrot_groupsize", params.get("convrot_groupsize", 256)))
+    _check_group_size(group_size)
+    return QuantInfo(group_size)
+
+
+def classify(dtype: torch.dtype, has_scale: bool, quant: Optional[QuantInfo] = None) -> Kind:
+    if quant is not None:
+        return Kind.INT8_SCALED
     if is_fp8(dtype):
         return Kind.FP8_SCALED if has_scale else Kind.FP8_PLAIN
     return Kind.CAST
+
+
+_hadamards: Dict = {}
+
+
+def hadamard(size: int, device: Union[str, torch.device], dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    """The normalized regular Hadamard matrix of ConvRot: the 4 x 4 matrix [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]]
+    multiplied with itself (Kronecker) up to `size`, divided by sqrt(size). It is symmetric and orthogonal, so rotating
+    twice gives the input back: the matrix that rotated the weights offline also un-rotates them."""
+    key = (size, str(device), dtype)
+    if key not in _hadamards:
+        _check_group_size(size)
+        h4 = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]], dtype=dtype, device=device)
+        h = h4
+        while h.shape[0] < size:
+            h = torch.kron(h, h4)
+        _hadamards[key] = h / size ** 0.5
+    return _hadamards[key]
+
+
+_INT8_CHUNK_BYTES = 256 << 20       # the fp32 temporary of expand_int8() is at most about this many bytes
+
+
+def expand_int8(
+    raw: torch.Tensor,
+    scale: Optional[torch.Tensor],
+    compute_dtype: torch.dtype,
+    device: Union[str, torch.device],
+    quant: QuantInfo,
+    chunk_bytes: int = _INT8_CHUNK_BYTES,
+) -> torch.Tensor:
+    """Expand an int8 weight `[N, K]` to `compute_dtype` on `device`: multiply by the per-row (or scalar) scale, then undo
+    the ConvRot rotation, in float32 and `chunk_bytes` of rows at a time so that the temporary stays small.
+    The int8 tensor is moved first, so a quarter of the bytes of an fp32 weight cross the PCIe bus."""
+    raw = raw.to(device, non_blocking=True)
+    if scale is None:
+        raise ValueError("an int8 weight needs its scale tensor")
+    scale = scale.to(device).float()
+    n, k = raw.shape
+    group = quant.group_size
+    if group and k % group:
+        raise ValueError(f"the input width {k} of an int8 weight is not a multiple of its ConvRot group size {group}")
+    if scale.numel() not in (1, n):
+        raise ValueError(f"an int8 weight with {n} rows has a scale of {scale.numel()} values (expected 1 or {n})")
+    scale = scale.reshape(-1, 1)
+    h = hadamard(group, raw.device) if group else None
+    out = torch.empty((n, k), dtype=compute_dtype, device=raw.device)
+    rows = max(1, chunk_bytes // (k * 4))
+    for a in range(0, n, rows):
+        w = raw[a:a + rows].float() * (scale if scale.shape[0] == 1 else scale[a:a + rows])
+        if h is not None:
+            w = (w.reshape(w.shape[0], k // group, group) @ h).reshape(w.shape[0], k)
+        out[a:a + rows] = w.to(compute_dtype)
+    return out
 
 
 def expand(
@@ -82,11 +184,14 @@ def expand(
     scale: Optional[torch.Tensor],
     compute_dtype: torch.dtype,
     device: Union[str, torch.device],
+    quant: Optional[QuantInfo] = None,
 ) -> torch.Tensor:
-    """Expand a stored tensor to `compute_dtype` on `device`.
+    """Expand a stored tensor to `compute_dtype` on `device`. `quant` is given for an int8 weight (see expand_int8()).
 
     The compact tensor is moved first and converted there, so fewer bytes cross the PCIe bus
     and the conversion runs on the (fast) compute device."""
+    if quant is not None:
+        return expand_int8(raw, scale, compute_dtype, device, quant)
     raw = raw.to(device, non_blocking=True)
     if not raw.is_floating_point():
         return raw
@@ -146,9 +251,13 @@ def cast_at_load(dtype: Optional[torch.dtype], compute_dtype: torch.dtype, stora
             and not has_scale and dtype != compute_dtype and itemsize(dtype) == itemsize(compute_dtype))
 
 
-def expanded_nbytes(shape: Sequence[int], dtype: Optional[torch.dtype], compute_dtype: torch.dtype) -> int:
-    """Bytes a tensor occupies once expanded to the compute dtype."""
+def expanded_nbytes(shape: Sequence[int], dtype: Optional[torch.dtype], compute_dtype: torch.dtype,
+                    quantized: bool = False) -> int:
+    """Bytes a tensor occupies once expanded to the compute dtype. `quantized` is True for an int8 weight, which expands to
+    the compute dtype although its stored dtype is an integer."""
     n = _numel(shape)
+    if quantized:
+        return n * itemsize(compute_dtype)
     if dtype is None:
         return n * 4
     if dtype.is_floating_point:

@@ -174,6 +174,13 @@ def _is_scale_key(key: str, ck: Checkpoint) -> bool:
     return key.endswith("_scale") and key[: -len("_scale")] in ck
 
 
+def _is_int8_weight(key: str, ck: Checkpoint) -> bool:
+    """True for an integer weight that has a `.comfy_quant` json: it is stored compact and expands to the compute dtype."""
+    dtype = ck.info(key).torch_dtype
+    return key.endswith(".weight") and (dtype is None or not dtype.is_floating_point) \
+        and key[: -len(".weight")] + ".comfy_quant" in ck
+
+
 def _model_names(ck: Checkpoint, model: nn.Module, key_map) -> Dict[str, Optional[str]]:
     """For every checkpoint key, the model name it fills (None if  it fills nothing). A scale or comfy_quany key follows its weights."""
     expected = {n for n, _ in model.named_parameters()} | {n for n, _ in model.named_buffers()}
@@ -387,9 +394,12 @@ def plan(
                 in_block.add(k)
                 stored += stored_nbytes(k, info.shape, info.torch_dtype, info.nbytes, sdt)
                 if not _is_scale_key(k, ck) and not k.endswith(".comfy_quant"):
-                    expanded += expanded_nbytes(info.shape, info.torch_dtype, cdt)
+                    int8 = _is_int8_weight(k, ck)
+                    expanded += expanded_nbytes(info.shape, info.torch_dtype, cdt, quantized=int8)
                     waits = stored_dtype(k, info.shape, info.torch_dtype, sdt)
-                    if waits is not None and waits.is_floating_point:
+                    if int8:                           # expanded on the GPU on every run, like fp8
+                        streamed = on_gpu = True
+                    elif waits is not None and waits.is_floating_point:
                         scaled = (k + "_scale") in ck or (is_fp8(waits) and not is_fp8(info.torch_dtype))
                         if scaled or waits != cdt:
                             streamed = True
@@ -401,7 +411,7 @@ def plan(
         if k in in_block or k in skipped or k.endswith(".comfy_quant") or _is_scale_key(k, ck):
             continue
         info = ck.info(k)
-        other += expanded_nbytes(info.shape, info.torch_dtype, cdt)
+        other += expanded_nbytes(info.shape, info.torch_dtype, cdt, quantized=_is_int8_weight(k, ck))
 
     # -- budgets
     activation = parse_bytes(activation_vram)

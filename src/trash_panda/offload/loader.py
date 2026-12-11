@@ -33,11 +33,14 @@ from .checkpoint import Checkpoint, name_resolver
 from .formats import (
     SCALE_SUFFIX,
     Kind,
+    QuantInfo,
     cast_at_load,
     classify,
     expand,
     is_fp8,
+    parse_comfy_quant,
     parse_dtype,
+    quant_info,
     quantize_fp8,
     should_quantize,
 )
@@ -104,6 +107,7 @@ class OffloadState:
     compute_dtype: torch.dtype
     checkpoint: Checkpoint
     disk_keys: Dict[str, Tuple[str, Optional[str]]] = field(default_factory=dict)   # param name -> (key, scale key)
+    quant: Dict[str, QuantInfo] = field(default_factory=dict)       # param name -> how an int8 weight is expanded
     deferred: Optional[DeferredLoad] = None
     trace: Any = None                 # the trace of the model, when a recording is on
 
@@ -253,6 +257,7 @@ def stream_load(
     report = LoadReport()
     loaded = set()
     disk_keys: Dict[str, Tuple[str, Optional[str]]] = {}
+    quants: Dict[str, QuantInfo] = {}                        # model name -> QuantInfo, for the int8 weights of the file
     deferred_items: Dict[str, list] = {}
     cfg = config.current()
     in_memory = cfg.ram_in_memory if ram_in_memory is None else bool(ram_in_memory)
@@ -269,10 +274,11 @@ def stream_load(
             scale = ck.get_tensor(scale_key) if has_scale else None
         else:
             raw, scale = preloaded
-        kind = classify(raw.dtype, has_scale) if raw.is_floating_point() else None
+        qinfo = quants.get(target)                          # not None for an int8 weight with a comfy_quant json
+        kind = classify(raw.dtype, has_scale, qinfo) if (raw.is_floating_point() or qinfo is not None) else None
 
         if tier == "normal":
-            tensor = expand(raw, scale, cdt, device) if raw.is_floating_point() else raw.to(device)
+            tensor = expand(raw, scale, cdt, device, qinfo) if (raw.is_floating_point() or qinfo is not None) else raw.to(device)
             _assign(model, target, tensor)
             report.add("normal", tensor.numel() * tensor.element_size())
         else:
@@ -316,15 +322,14 @@ def stream_load(
 
             info = ck.info(key)
             tdtype = info.torch_dtype
-            if (tdtype is None or not tdtype.is_floating_point) and key.endswith(".weight") \
-                    and key[: -len(".weight")] + ".comfy_quant" in ck:
-                raise NotImplementedError(
-                    f"'{key}' uses a quantization format this loader does not support (integer data with "
-                    "ComfyUI 'comfy_quant' metadata, e.g. int8/nvfp4). Only float and fp8 checkpoints are supported."
-                )
-
             scale_key = key + "_scale"
             has_scale = scale_key in ck
+            quant_key = key[: -len(".weight")] + ".comfy_quant" if key.endswith(".weight") else None
+            if (tdtype is None or not tdtype.is_floating_point) and quant_key is not None and quant_key in ck:
+                # integer data with ComfyUI metadata: int8_tensorwise is read, any other format is refused by name
+                quants[target] = quant_info(parse_comfy_quant(ck.get_tensor(quant_key)), key)
+                if not has_scale:
+                    raise RuntimeError(f"'{key}' is an int8 weight but the checkpoint has no '{scale_key}' tensor.")
             tier = tier_of(target)
 
             if tier == "disk":
@@ -393,7 +398,7 @@ def stream_load(
         )
 
     model._trash_panda_state = OffloadState(
-        plan=plan, device=device, compute_dtype=cdt, checkpoint=ck, disk_keys=disk_keys,
+        plan=plan, device=device, compute_dtype=cdt, checkpoint=ck, disk_keys=disk_keys, quant=quants,
         deferred=DeferredLoad(deferred_items, store, tr) if deferred_items else None, trace=tr,
     )
     return report

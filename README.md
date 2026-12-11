@@ -46,8 +46,10 @@ tensor by tensor, and keeps each block of the model wherever it fits best:
 Only one block at a time is expanded to the compute dtype, so peak VRAM is roughly one block plus your
 activations, whatever the model size.
 
-It works with any floating-point checkpoint: fp32, fp16 and bf16 are streamed as they are (no quantization
-needed), and fp8 (with or without scale tensors) is kept compact so more fits.
+It works with floating-point checkpoints: fp32, fp16 and bf16 are streamed as they are (no quantization
+needed), and fp8 (with or without scale tensors) is kept compact so more fits. ComfyUI int8 files
+(`int8_tensorwise`, with or without ConvRot) are read too and kept at one byte per weight, through `stage()` and
+`Coordinator` (see [limitations](docs/project/limitations.md)).
 
 ## Install
 

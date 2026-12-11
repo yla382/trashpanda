@@ -3,6 +3,24 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.4] - 2026-12-10
+### Added
+- Reading ComfyUI `int8_tensorwise` weights, with or without ConvRot, in `stream_load()`, `stage()`, `Coordinator` and `install_offload()`. A quantized layer is stored as `<module>.weight` (int8, `[N, K]`), `<module>.weight_scale` (float32, one value per row or one for the weight) and `<module>.comfy_quant` (uint8 bytes of a json such as `{"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 256}`). The weight waits in its compact form in every tier (one byte per weight in the file, in RAM and on the GPU) and is expanded to the compute dtype on the compute device each time its block runs, one block at a time, like fp8: the int8 tensor crosses the PCIe bus, not an expanded one. With ConvRot the expansion also undoes the rotation (the weights were rotated in groups of `convrot_groupsize` input values by a normalized Hadamard matrix, which is its own inverse). The options are read from the top level of the json or from a nested `params` object, the top level first
+- `Kind.INT8_SCALED`, `QuantInfo`, `INT8_FORMAT`, `parse_comfy_quant()`, `quant_info()`, `hadamard()` and `expand_int8()` in `trash_panda.offload.formats`. `expand()` takes `quant=`, `classify()` takes a `QuantInfo`, and `expanded_nbytes()` takes `quantized=`. `expand_int8()` works in float32 on about 256 MB of rows at a time, so its temporary stays small
+- `OffloadState.quant` and `offload_blocks(..., quant=)`: the `QuantInfo` of the int8 weights of a block
+- Tests: `tests/offload/test_int8_convrot.py` (30 tests): the Hadamard matrix, the expansion against the formula (in chunks, with a scalar scale, in the compute dtypes), a quantize and expand round trip, the json, other formats refused by name, int8 blocks that stay one byte per weight while they wait and give the output of the dense model (ConvRot and plain int8, all on the GPU tier, all in RAM, all on disk and mixed), a weight outside the blocks expanded at load, a weight without a scale, and the sizes in the plan
+
+### Changed
+- A weight with a `comfy_quant` json of a format other than `int8_tensorwise` is refused by name (`'<key>' uses the ComfyUI quantization format 'nvfp4', which this loader does not read ...`). Before, every weight with a `comfy_quant` tensor was refused with one general message
+- An int8 weight without a `<key>_scale` tensor stops the load with a `RuntimeError` that names the missing tensor
+- The planner counts an int8 weight at the compute dtype once expanded and at one byte per weight while stored, and treats its block like an fp8 one: it is expanded on the GPU every time it runs, whether it streams or is resident
+- Docs: the README, the quick start, the limitations and the loading reference (`Kind`, `QuantInfo`, `quant_info`, `parse_comfy_quant`, `expand`, `expand_int8`, `hadamard`)
+
+### Notes
+- First support for ComfyUI models: their int8 checkpoints (`int8_tensorwise`, with or without ConvRot) are read through `stage()`, `Coordinator` and `stream_load()`. The expansion that every run of a block pays (a float32 pass and a Hadamard product) was not measured on its own
+- Tests: 1229 passed and 14 skipped on an RTX 5070 Ti in 66 s (the skipped ones need `diffusers` or Node, which were not installed). The int8 tests run on `device="cpu"`; the expansion on the GPU was checked by running real int8 models on the card, not by a test
+- Not read yet: nvfp4, AWQ and other 4-bit files, int8 with scales of another layout, and quantizing to int8 on load (`storage_dtype="int8"`). `TrashPandaModel` and `TrashPandaDiffusionPipeline` still refuse a file with `comfy_quant` tensors (`check_supported()`), so an int8 file goes through `stage()` or `Coordinator`, with a `key_map` where the file's names differ from the model's
+
 ## [0.3.3] - 2026-12-07
 ### Added
 - Setting `expandable_segments` (`TRASH_PANDA_EXPANDABLE_SEGMENTS`, on by default): the first `stream_load()` turns on PyTorch's expandable segments for the CUDA allocator, so the memory one model gives back fits the tensors of the next one instead of staying cached beside them. It is left alone when `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set, and on Windows, where PyTorch does not support it. Measured on SDXL at 6 GB: 0.38 GB cached and unused when the UNet started without it, 0.02 GB with it, and a peak 0.6 GB lower

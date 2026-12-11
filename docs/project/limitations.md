@@ -8,7 +8,8 @@ What trash-panda does not do yet, and what is out of scope for now.
   On a Mac the library should fall back to the CPU, with plain copies and no prefetching, but this has not been tested
   on a Mac yet, and the Apple GPU (`mps`) has not been tried at all. A Mac's CPU and GPU also share one memory pool,
   so splitting a model between "GPU" and "RAM" does not free anything there
-* int8 / 4-bit formats (fp8 and ordinary float dtypes only)
+* Formats: GPTQ, AWQ, bitsandbytes, 4-bit formats in general (for example nvfp4), fp8 with block-wise scales
+  (`weight_scale_inv`), GGUF and `.bin` files
 * LoRA/LoKr adapters, multi-GPU, model definitions
 
 ## Diffusers pipelines
@@ -53,7 +54,8 @@ streamed. It has these limits:
   files are not read
 * **Quantized models and some fp8 files are refused** with a message: a `quantization_config` (GPTQ, AWQ, bitsandbytes and the
   like), block-wise fp8 scales (`weight_scale_inv`) and ComfyUI quantization (`comfy_quant`). Plain float weights and fp8 with a
-  scale per weight are read
+  scale per weight are read. ComfyUI `int8_tensorwise` files are read by `stage()`, `Coordinator` and `stream_load()` (not by this
+  wrapper or the diffusers pipeline, which still refuse them)
 * **A buffer that the file lacks** (a rotary table, position ids) keeps the value that the model computed when it was built.
   `transformers` 5 computes these in its own initialization of a model built on the meta device, and the two were not compared
   on a model whose tables depend on its config beyond the default

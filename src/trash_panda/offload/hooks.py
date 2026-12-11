@@ -29,7 +29,7 @@ from . import trace as _trace
 from .blocks import module_nbytes
 from .checkpoint import Checkpoint
 from .depth import DepthTuner
-from .formats import SCALE_SUFFIX, expand
+from .formats import SCALE_SUFFIX, QuantInfo, expand
 from .hardware import _process_memory, _read_ram
 from .loader import OffloadState, _navigate
 from .order_file import order_path, read_order, write_order
@@ -153,10 +153,11 @@ class DiskReader:
 class _Entry:
     """One wrapped block: what it holds, which block ran after it, and its prefetched tensors."""
 
-    def __init__(self, slots, scales, reader):
+    def __init__(self, slots, scales, reader, quant=None):
         self.slots  = slots
         self.scales = scales 
         self.reader = reader
+        self.quant  = quant or {}      # slot name -> QuantInfo, for the int8 weights of the block
         self.next   = None
         self.staged = None
         self.name   = None
@@ -908,6 +909,7 @@ def offload_blocks(
     profile: Optional[bool] = None,
     names: Optional[Iterable[str]] = None,
     hint: bool = True,
+    quant: Optional[Dict[str, QuantInfo]] = None,
 ) -> OffloadHandle:
     """Low-level: wrap each block so its weights are expanded on `device` only while it runs.
 
@@ -916,7 +918,9 @@ def offload_blocks(
     `lookahead` is how many blocks ahead the next weights are copied (0 turns prefetching off; the default comes
     from config).
     `names` gives each block a name, for the order file and for messages. `hint` is False for a block that is
-    installed while the model runs, which has no place in the order given."""
+    installed while the model runs, which has no place in the order given.
+    `quant` maps the names of a block's int8 weights (relative to the block) to their QuantInfo; with it the block is
+    given one entry, so pass it for a single block (install_offload() does)."""
     names  = list(names) if names is not None else None
     dev    = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     handle = OffloadHandle()
@@ -983,7 +987,7 @@ def offload_blocks(
                 handle._resident.append((move_out, move_back, label))
             continue
 
-        entry  = _Entry(slots, scales, reader)
+        entry  = _Entry(slots, scales, reader, quant)
         entry.name = label
         if hint:
             prefetcher.expect(entry)
@@ -1006,7 +1010,8 @@ def offload_blocks(
                     raw, scale = staged[name]
                 else:
                     raw, scale = orig, entry.scales.get(name)
-                t = expand(raw, scale, compute_dtype, dev) if raw.is_floating_point() else  raw.to(dev)
+                q = entry.quant.get(name)
+                t = expand(raw, scale, compute_dtype, dev, q) if (raw.is_floating_point() or q is not None) else raw.to(dev)
 
                 if is_param:
                     owner._parameters[leaf]  = nn.Parameter(t, requires_grad=False)
@@ -1164,6 +1169,13 @@ def _in_order(blocks, order):
     return first + [b for b in blocks if b.prefix.rstrip(".") not in named]
 
 
+def _block_quant(state, prefix: str) -> Dict[str, QuantInfo]:
+    """The QuantInfo of the int8 weights of the block with parameter-name `prefix`, under names relative to the block."""
+    if state is None or not state.quant:
+        return {}
+    return {name[len(prefix):]: q for name, q in state.quant.items() if name.startswith(prefix)}
+
+
 def install_offload(
     model: nn.Module,
     plan: Optional[Plan] = None,
@@ -1218,8 +1230,8 @@ def install_offload(
             pre.hold([name])                             # the weights are still being loaded; the hooks go in when they are
             _defer_block(
                 block, name, pre, handle,
-                lambda block=block, name=name: offload_blocks(
-                    [block], device=dev, compute_dtype=cdt, prefetcher=pre, names=[name], hint=False
+                lambda block=block, name=name, quant=_block_quant(state, b.prefix): offload_blocks(
+                    [block], device=dev, compute_dtype=cdt, prefetcher=pre, names=[name], hint=False, quant=quant
                 ),
             )
             continue
@@ -1230,7 +1242,8 @@ def install_offload(
             def reader_factory(_blk, p=b.prefix):
                 return DiskReader(state.checkpoint, state.disk_keys, p)
         handle.extend(offload_blocks(
-            [block], device=dev, compute_dtype=cdt, disk=reader_factory, prefetcher=pre, names=[name]
+            [block], device=dev, compute_dtype=cdt, disk=reader_factory, prefetcher=pre, names=[name],
+            quant=_block_quant(state, b.prefix),
         ))
     if deferred is not None:
         loader = _BlockLoader(
