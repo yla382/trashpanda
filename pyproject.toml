@@ -24,11 +24,15 @@ python = ">=3.9"
 safetensors = ">=0.4.3"
 typer = { version = ">=0.12", optional = true }
 rich = { version = ">=13", optional = true }
+prompt_toolkit = { version = ">=3.0", optional = true }
+huggingface_hub = { version = ">=0.23", optional = true }
+transformers = { version = ">=4.45", optional = true }
 # torch is deliberately NOT listed: install the build that matches your GPU/CUDA first
 # (pip install torch --index-url https://download.pytorch.org/whl/cu121), then install this package.
 
 [tool.poetry.extras]
 cli = ["typer", "rich"]
+chat = ["typer", "rich", "prompt_toolkit", "huggingface_hub", "transformers"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "*"
