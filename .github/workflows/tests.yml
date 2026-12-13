@@ -17,7 +17,7 @@ jobs:
       - name: Install Poetry
         run: |
           pipx install poetry
-          pipx inject poetry "virtualenv<21"      # virtualenv 21 cannot create a Python 3.9 environment, and Poetry takes the newest one
+          pipx runpip poetry install "virtualenv<21"      # virtualenv 21 cannot create a Python 3.9 environment, and Poetry takes the newest one
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
