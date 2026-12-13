@@ -26,6 +26,7 @@ class FoundModel:
     name: str          # "owner/name" for a cached repo, the folder's name otherwise
     path: Path         # the folder that holds config.json and the weights
     size: int          # bytes of the weights that would be read
+    fits: Optional[bool] = None    # whether the model fits on the GPU (see fit.py); None when that is not known
 
 
 def weight_files(folder: Path) -> List[Path]:
@@ -117,6 +118,15 @@ def find_models(folder: Union[str, Path]) -> List[FoundModel]:
         else:
             found += [_found(f"{entry.name}/{sub.name}", sub) for sub in _subfolders(entry) if is_text_model(sub)]
     return sorted(found, key=lambda m: m.name.lower())
+
+
+def display_name(path: Union[str, Path]) -> str:
+    """The name to show for the folder of a model: `owner/name` for a snapshot of the Hugging Face cache, else the folder's name."""
+    path = Path(path).expanduser()
+    repo = path.parent.parent
+    if path.parent.name == "snapshots" and repo.name.startswith("models--"):
+        return repo.name[len("models--"):].replace("--", "/")
+    return path.name
 
 
 def fmt_size(n: int) -> str:

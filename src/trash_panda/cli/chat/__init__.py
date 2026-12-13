@@ -11,10 +11,14 @@ from rich.console import Console
 from rich.text import Text
 
 from ... import __version__
+from ...common.hub import is_repo_id
 from . import settings
+from .fit import free_vram, mark_fit
 from .banner import DIM, banner_lines
-from .models import find_models
+from .models import display_name, find_models, is_text_model
+from .load import describe, find_or_fetch, load_model, require_libraries
 from .picker import choose
+from .session import header, read_prompt, run_session, stream_reply
 
 console = Console()
 
@@ -35,16 +39,19 @@ def _ask_folder() -> None:
     settings.save_model_dir(folder)
 
 
-def pick_model(models_dir: Optional[str] = None) -> Optional[str]:
-    """Show the folder and its models until one is chosen. Returns the folder of the model, what was typed under "Other", or
-    None when the person quits."""
+def pick_model(models_dir: Optional[str] = None, max_context: int = 4096) -> Optional[str]:
+    """Show the folder and its models until one is chosen. Returns the folder of the model, a Hub repo id typed under "Other", or
+    None when the person quits. A folder typed under "Other" is listed in its place for the rest of the run; the saved default
+    does not change."""
     while True:
         folder = settings.model_dir(models_dir)
-        models = find_models(folder)
+        models = mark_fit(find_models(folder), free_vram(), max_context)
         line = Text("Models in ", style=DIM)
         line.append(settings.shorten(folder), style="bold")
         if settings.is_hf_cache(folder):
             line.append(" (Hugging Face cache)", style=DIM)
+        elif models_dir is not None:
+            line.append(" (this run only)", style=DIM)
         console.print(line)
         if not models:
             console.print("No models found in this folder.", style="yellow", markup=False)
@@ -56,21 +63,57 @@ def pick_model(models_dir: Optional[str] = None) -> Optional[str]:
             models_dir = None                      # a folder that was just chosen replaces --models-dir
             continue
         if choice.kind == "other":
-            return typer.prompt("Hub repo id or folder").strip()
+            typed = typer.prompt("Hub repo id or folder (empty = back)", default="", show_default=False).strip()
+            if not typed:
+                continue
+            path = Path(typed).expanduser()
+            if path.is_dir():
+                if is_text_model(path):            # the folder is a model itself
+                    return str(path)
+                models_dir = str(path)             # list the models in it
+                continue
+            if is_repo_id(typed):
+                return typed
+            console.print(f"{typed} is not a folder or a Hub repo id (owner/name).", style="yellow", markup=False)
+            continue
         return str(choice.model.path)
 
 
 def chat_command(
     model: Optional[str] = typer.Argument(None, help="A folder, or a Hugging Face repo id. Without it, you choose from the models in your folder."),
     models_dir: Optional[str] = typer.Option(None, "--models-dir", help="The folder to look for models in, for this run (the default is saved with the e key)."),
+    max_context: int = typer.Option(4096, "--max-context", min=64, help="The longest message and reply together, in tokens. The VRAM for its cache is kept free."),
+    max_new_tokens: int = typer.Option(512, "--max-new-tokens", min=1, help="The longest reply, in tokens."),
+    max_vram: Optional[str] = typer.Option(None, "--max-vram", help='VRAM the model may use, for example "6GB" (default: what is free).'),
 ) -> None:
-    """Chat with a language model. This first version stops after the model is chosen."""
+    """Chat with a language model. Each message is answered on its own, with no memory of the earlier ones."""
+    require_libraries()
     console.print()
     for line in banner_lines(console.width, __version__):
         console.print(line)
     console.print()
-    chosen = model if model else pick_model(models_dir)
+    chosen = model if model else pick_model(models_dir, max_context)
     if not chosen:
         raise typer.Exit()
-    console.print(f"Chosen: {chosen}", markup=False, soft_wrap=True)
-    console.print("Loading the model and the chat are not built yet.", style=DIM, markup=False)
+    try:
+        folder = find_or_fetch(chosen, lambda question: typer.confirm(question, default=False))
+    except (ValueError, OSError) as err:
+        console.print(str(err), style="red", markup=False)
+        raise typer.Exit(1)
+    if folder is None:
+        console.print("Nothing downloaded.", style=DIM, markup=False)
+        raise typer.Exit()
+
+    try:
+        with console.status(f"loading {chosen} ...", spinner="dots"):
+            model, tokenizer = load_model(folder, max_context, max_vram)
+    except (ValueError, NotImplementedError, OSError) as err:       # names that do not pair, a format that is not read, ...
+        console.print(f"Could not load {chosen}: {err}", style="red", markup=False)
+        raise typer.Exit(1)
+    name = display_name(folder) if Path(chosen).expanduser().is_dir() else chosen
+    console.print(header(describe(model, name, max_context)))
+    try:
+        run_session(console, lambda: read_prompt(console),
+                    lambda text: stream_reply(model, tokenizer, text, max_context, max_new_tokens, console))
+    finally:
+        model.trash_panda.release()

@@ -25,6 +25,7 @@ attribute (see [below](#the-model-after-loading)). It calls [`prepare()`](#prepa
 | `order_file_destination` | `None` | the folder of the order file (default: next to the weights) |
 | `max_context` | `None` | the longest sequence (prompt and new tokens) that `generate()` will run. The size of its KV cache is worked out from the config and added to `reserve_vram`, and `model.generate()` raises a `ValueError` for a longer call. `None` keeps nothing for a cache and does not check `generate()`. Raises `NotImplementedError` for a model whose cache is not sized (sliding window, linear attention, compressed keys) |
 | `max_batch` | `1` | the most sequences (beams and returned sequences count) that `generate()` will run, for the room kept with `max_context` |
+| `pin_ram` | `None` | keep the streamed blocks in page-locked (pinned) memory, so they copy to the GPU about 2.5 times faster (see [`stream_load()`](loading.md)). `None` uses the `pin_ram` setting, which is off |
 | `hub` | `None` | `None` decides from `source`; `True` means a repo id even if a folder of that name exists; `False` means a folder only |
 | `revision`, `token`, `cache_dir`, `local_files_only` | | for the Hub, as for the [diffusers pipeline](diffusers.md) |
 | `**plan_options` | | the arguments of [`plan()`](planning.md#trash_panda.offload.planner.plan): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... |
@@ -58,7 +59,7 @@ It takes the arguments of `from_pretrained()` that concern the source, the dtype
 
 Plans, reads the weights of a `Prepared` into its model, puts the kept buffers on the device, ties the shared weights again and
 installs the hooks. Returns the model, with `model.trash_panda`. The arguments are `prepared`, `order`,
-`order_file_destination`, `max_context`, `max_batch` and `**plan_options`, as above.
+`order_file_destination`, `max_context`, `max_batch`, `pin_ram` and `**plan_options`, as above.
 
 ## The model after loading
 

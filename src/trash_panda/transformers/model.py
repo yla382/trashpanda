@@ -82,7 +82,7 @@ class TrashPandaModel:
     @classmethod
     def load(cls, prepared: Prepared, *, order: Optional[Sequence[str]] = None,
              order_file_destination: Union[None, str, Path] = None, max_context: Optional[int] = None, max_batch: int = 1,
-             **plan_options):
+             pin_ram: Optional[bool] = None, **plan_options):
         """Plan, read the weights of a Prepared into its model, and install the hooks. Returns the model, with
         `model.trash_panda` (the plan, the handle, the load report, the pairing, `release()`).
 
@@ -91,6 +91,8 @@ class TrashPandaModel:
                   The size of the KV cache for them is worked out from the model's config and kept free of weights (it is added
                   to `reserve_vram`), and `model.generate()` refuses a call that is longer. Default None: nothing is kept for
                   a cache, and generate() is not checked
+        pin_ram   keep the streamed blocks in page-locked memory, so they copy to the GPU at the speed of the bus (see
+                  stream_load()). Default None: the TRASH_PANDA_PIN_RAM setting, off
         **plan_options   the arguments of plan(): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ..."""
         model = prepared.model
         if max_context is not None:
@@ -99,7 +101,7 @@ class TrashPandaModel:
         p = plan(model, prepared.path, key_map=prepared.key_map, skip_prefixes=prepared.kept, compute_dtype=prepared.dtype,
                  **plan_options)
         report = stream_load(model, prepared.path, plan=p, key_map=prepared.key_map, skip_prefixes=prepared.kept,
-                             device=str(prepared.device))
+                             device=str(prepared.device), pin_ram=pin_ram)
         place_buffers(model, prepared.kept, prepared.device)
         tie_parameters(model, prepared.ties)
         handle = install_offload(model, order=order, order_file_destination=order_file_destination)
@@ -116,7 +118,8 @@ class TrashPandaModel:
                         order: Optional[Sequence[str]] = None, order_file_destination: Union[None, str, Path] = None,
                         hub: Optional[bool] = None, revision: Optional[str] = None, token: Optional[str] = None,
                         cache_dir: Union[None, str, Path] = None, local_files_only: bool = False,
-                        max_context: Optional[int] = None, max_batch: int = 1, **plan_options):
+                        max_context: Optional[int] = None, max_batch: int = 1, pin_ram: Optional[bool] = None,
+                        **plan_options):
         """The model in `source`, an instance of `model_class` (a class of transformers or an auto class), loaded and ready.
 
         source    a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`) that is fetched into the Hub's cache, the
@@ -128,6 +131,7 @@ class TrashPandaModel:
                   before the library's rules
         order, order_file_destination   as for install_offload()
         max_context, max_batch   as for load(): the room kept for the KV cache, and the check on generate()
+        pin_ram   as for load(): the streamed blocks in page-locked memory
         **plan_options   the arguments of plan(): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ...
 
         Raises NameMismatch when the names of the file and the model cannot be paired, and NotImplementedError for weights in a
@@ -136,4 +140,4 @@ class TrashPandaModel:
                                key_map=key_map, hub=hub, revision=revision, token=token, cache_dir=cache_dir,
                                local_files_only=local_files_only)
         return cls.load(prepared, order=order, order_file_destination=order_file_destination, max_context=max_context,
-                        max_batch=max_batch, **plan_options)
+                        max_batch=max_batch, pin_ram=pin_ram, **plan_options)

@@ -60,7 +60,8 @@ pip install dumpsterpanda
 ```
 
 The package is imported as `trash_panda`. For the command line (`trash-panda plan` and `trash-panda info`), install the
-extra: `pip install "dumpsterpanda[cli]"`. To try the latest development version straight from GitHub instead:
+extra: `pip install "dumpsterpanda[cli]"`. To chat with a language model (`trash-panda chat`), install
+`pip install "dumpsterpanda[chat]"`, which also brings PyTorch if you have none. To try the latest development version straight from GitHub instead:
 
 ```
 pip install git+https://github.com/yla382/trashpanda.git
@@ -166,6 +167,22 @@ example.safetensors: 16 blocks, 424.5 MB
 GPU budget: 400.0 MB allowed by --max-vram, less 50.0 MB kept for activations
 RAM budget: 150.0 MB allowed by --max-ram, less 67.1 MB kept for the system and copy buffers
 ```
+
+### Chat
+
+```
+trash-panda chat
+```
+
+opens a chat in the terminal with a language model, one command: it lists the models in your Hugging Face cache (or another
+folder, which you can set), and a model that is not downloaded is downloaded after you confirm its size. The weights stream
+through the GPU, so a model larger than the card runs. Replies stream in as they are made, and `Ctrl-C` stops one. On an RTX
+5070 Ti, Qwen3-8B in bf16 (16.4 GB, about 4 GB of it streamed) gave about 10 tokens per second. Each message is answered on its
+own for now. See the [command line guide](https://yla382.github.io/trashpanda/guides/command-line/#trash-panda-chat).
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/yla382/trashpanda/main/assets/chat-start.png" width="700" alt="trash-panda chat: the banner, the models in the Hugging Face cache with their sizes and whether they fit on the GPU, the header of the loaded model, a question with its streamed reply and speed, and the input box">
+</p>
 
 ### Trace viewer
 

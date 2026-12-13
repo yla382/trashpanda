@@ -45,6 +45,9 @@ class Defaults:
     # RAM
     ram_in_memory: bool = False                 # read the tensors of streamed blocks into memory of their own while loading, not mapped from the file
     ram_read_threads: int = 1                   # threads that do that reading
+    pin_ram: bool = False                       # keep the tensors of streamed blocks in page-locked (pinned) memory: they are read
+                                                # while loading, and then copy to the GPU at the speed of the bus (about 2.5 times
+                                                # the speed of pageable memory on PCIe 5). They cannot be swapped out
     min_free_ram: str = "auto"                  # RAM kept free for the system: "auto" (below) or a size such as "2GB"
     ram_reserve_fraction: float = 0.08          # "auto" keeps this share of the machine's RAM free ...
     ram_reserve_min_gb: float = 1.0             # ... but at least this many GiB

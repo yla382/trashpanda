@@ -1,8 +1,28 @@
 # Command line
 
-The `trash-panda` command is installed with the extra `dumpsterpanda[cli]`. How to read its output is on the
-[command line guide](../guides/command-line.md). Run `trash-panda --help` or `trash-panda <command> --help` for the
+The `trash-panda` command is installed with the extra `dumpsterpanda[cli]`; `trash-panda chat` needs `dumpsterpanda[chat]`.
+How to read its output is on the [command line guide](../guides/command-line.md). Run `trash-panda --help` or `trash-panda <command> --help` for the
 same list in the terminal.
+
+## `trash-panda chat`
+
+```
+trash-panda chat [MODEL] [OPTIONS]
+```
+
+Chat with a language model in the terminal. Without `MODEL` it shows the models in your model folder to choose from. It needs
+`pip install "dumpsterpanda[chat]"`; without PyTorch and `transformers` it stops and prints that line.
+
+| Argument or option | Default | Meaning |
+|---|---|---|
+| `MODEL` | choose from a list | a folder, or a Hugging Face repo id (`owner/name`). A repo that is not in the cache is downloaded after you confirm its size |
+| `--models-dir TEXT` | the saved folder | the folder to list models from, for this run. Otherwise `TRASH_PANDA_MODEL_DIR`, then the folder saved with `e`, then the Hugging Face cache |
+| `--max-context INTEGER` | `4096` | the longest message and reply together, in tokens. The VRAM for its KV cache is kept free of weights |
+| `--max-new-tokens INTEGER` | `512` | the longest reply, in tokens |
+| `--max-vram TEXT` | the free VRAM | VRAM the model may use, such as `"6GB"` |
+
+The model is loaded with `TrashPandaModel.from_pretrained()` in bf16, with `max_context` and `pin_ram=True`. The keys, the model
+list and what the screen shows are on the [command line guide](../guides/command-line.md#trash-panda-chat).
 
 ## `trash-panda plan`
 

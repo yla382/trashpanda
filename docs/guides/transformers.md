@@ -52,6 +52,7 @@ that exists is used as a folder; `hub=True` and `hub=False` force one or the oth
 | `key_map` | `None` | Checkpoint name to model name, for names that the pairing cannot find by itself. It goes first |
 | `max_context` | `None` | The longest sequence (prompt and new tokens) that `generate()` will run. The plan keeps room for its KV cache, and `generate()` refuses a longer call: see [below](#long-contexts-and-the-kv-cache) |
 | `max_batch` | `1` | The most sequences that `generate()` will run at once, for the room kept with `max_context` |
+| `pin_ram` | `None` | Keep the streamed blocks in pinned memory so they copy to the GPU faster: see [below](#faster-streaming-with-pinned-memory). `None` uses the setting, which is off |
 | `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... | | The arguments of [`plan()`](../reference/planning.md#trash_panda.offload.planner.plan) |
 
 Every argument, the two phases and the errors are in the [reference](../reference/transformers.md).
@@ -79,6 +80,26 @@ The plan summary shows it.
 * A model whose layers do not all keep a full key and a value for each token (sliding window, linear attention, compressed
   keys) is refused with `NotImplementedError` when `max_context` is given, because its cache is not sized yet.
 * Without `max_context` nothing is kept for the cache and `generate()` is not checked, as before.
+
+## Faster streaming with pinned memory
+
+Every token of a model that does not fit on the GPU waits for its streamed blocks to be copied over. By default the blocks wait
+in memory that is mapped from the file, which the GPU cannot read directly: the driver copies it through a hidden staging
+area first, so a copy is slow. With `pin_ram=True` the streamed blocks are read into page-locked (pinned) memory when the model
+loads, and the GPU reads them directly.
+
+```python
+model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "Qwen/Qwen3-8B", pin_ram=True)
+```
+
+Measured on an RTX 5070 Ti on PCIe 5.0 x16, with Qwen3-8B in bf16 (16.4 GB, 4.2 GB of it streamed, a greedy run of 64 tokens):
+a copy from ordinary memory ran at 18 GB/s and one from pinned memory at 47 GB/s, and a token took 100 ms (10.0 tok/s) instead of
+229 ms (4.4 tok/s). The output is the same, since the same bytes are copied.
+
+It costs time at load (every streamed tensor is read then, not on first use) and RAM that the system cannot swap out, which
+the plan already counts as RAM. It is off by default for that reason; `TRASH_PANDA_PIN_RAM=1` turns it on without a code change.
+It needs a CUDA device, and without one it does nothing. It does not change a diffusers pipeline, which loads its components
+through `stage()` and leaves the setting alone.
 
 ## Two phases
 

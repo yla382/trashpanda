@@ -1,11 +1,11 @@
 """The screen that chooses a model: a boxed list of the models in the folder, with "Other" under them.
 
-    ╭──────────────────────────────────────────────╮
-    │ ❯ Qwen/Qwen3-8B                      16.4 GB │
-    │   Qwen/Qwen2.5-3B-Instruct            6.2 GB │
-    │   Other: a Hub repo id or a folder ...       │
-    ╰──────────────────────────────────────────────╯
-    ↑↓ move · enter choose · e change folder · ctrl-c quit
+    ╭──────────────────────────────────────────────────────╮
+    │ ❯ Qwen/Qwen3-8B             16.4 GB  streams         │
+    │   Qwen/Qwen2.5-3B-Instruct   6.2 GB  fits on the GPU │
+    │   Other: a Hub repo id or a folder ...               │
+    ╰──────────────────────────────────────────────────────╯
+    ↑↓ move · enter choose · e change folder · ctrl-x quit
 
 In a terminal the keys work (prompt_toolkit); without one (a pipe, a test) the same choices are asked as numbers."""
 
@@ -21,13 +21,21 @@ from .banner import CLAY, DIM
 from .models import FoundModel, fmt_size
 
 OTHER = "Other: a Hub repo id or a folder ..."
-HINT = "↑↓ move · enter choose · e change folder · ctrl-c quit"
+HINT = "↑↓ move · enter choose · e change folder · ctrl-x quit"
 
 
 @dataclass(frozen=True)
 class Choice:
     kind: str                              # "model", "other", "folder" (change the folder) or "quit"
     model: Optional[FoundModel] = None
+
+
+def _fit_text(model: FoundModel) -> str:
+    return "" if model.fits is None else ("fits on the GPU" if model.fits else "streams")
+
+
+def _fit_style(model: FoundModel) -> str:
+    return "class:ok" if model.fits else "class:warn"
 
 
 def _fit(text: str, room: int) -> str:
@@ -39,7 +47,8 @@ def render(models: List[FoundModel], index: int, width: int) -> List[Tuple[str, 
     inner = width - 4                                              # between "│ " and " │"
     sizes = [fmt_size(m.size) for m in models]
     size_w = max((len(s) for s in sizes), default=0)
-    name_w = inner - 2 - (size_w + 2 if size_w else 0)             # the marker takes 2 columns
+    fit_w = max((len(_fit_text(m)) for m in models), default=0)
+    name_w = inner - 2 - (size_w + 2 if size_w else 0) - (fit_w + 2 if fit_w else 0)             # the marker takes 2 columns
     out: List[Tuple[str, str]] = [("class:border", "╭" + "─" * (width - 2) + "╮\n")]
     for i in range(len(models) + 1):
         chosen = i == index
@@ -49,6 +58,8 @@ def render(models: List[FoundModel], index: int, width: int) -> List[Tuple[str, 
             name = _fit(models[i].name, name_w)
             out.append(("class:sel" if chosen else "class:name", name.ljust(name_w)))
             out.append(("class:dim", "  " + sizes[i].rjust(size_w)))
+            if fit_w:
+                out.append((_fit_style(models[i]), "  " + _fit_text(models[i]).ljust(fit_w)))
         else:
             out.append(("class:sel" if chosen else "class:dim", _fit(OTHER, inner - 2).ljust(inner - 2)))
         out.append(("class:border", " │\n"))
@@ -87,13 +98,15 @@ def _with_keys(models: List[FoundModel], width: int) -> Choice:
     def _folder(event):
         event.app.exit(result=Choice("folder"))
 
+    @keys.add("c-x")                      # the key that is shown: ctrl-c is "copy" in many terminals
     @keys.add("c-c")
     @keys.add("c-d")
     @keys.add("q")
     def _quit(event):
         event.app.exit(result=Choice("quit"))
 
-    style = Style.from_dict({"clay": CLAY, "border": "#3a3c42", "dim": DIM, "name": "#d8d8d4", "sel": "bg:#2a2320 #f2f2ee"})
+    style = Style.from_dict({"clay": CLAY, "border": "#3a3c42", "dim": DIM, "name": "#d8d8d4", "sel": "bg:#2a2320 #f2f2ee",
+                             "ok": "#7fb685", "warn": "#d9a441"})
     control = FormattedTextControl(lambda: render(models, index[0], width), show_cursor=False)
     app = Application(layout=Layout(Window(control, dont_extend_height=True)), key_bindings=keys, style=style,
                       full_screen=False, erase_when_done=False)
@@ -103,7 +116,7 @@ def _with_keys(models: List[FoundModel], width: int) -> Choice:
 def _plain(models: List[FoundModel]) -> Choice:
     """The same choices without a terminal: a number, `o` for Other, `e` to change the folder, `q` to quit."""
     for i, m in enumerate(models, 1):
-        typer.echo(f"  {i}) {m.name}  {fmt_size(m.size)}")
+        typer.echo(f"  {i}) {m.name}  {fmt_size(m.size)}" + (f"  {_fit_text(m)}" if m.fits is not None else ""))
     typer.echo("  o) Other: a Hub repo id or a folder")
     typer.echo("  e) change the folder")
     while True:

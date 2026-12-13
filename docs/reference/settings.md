@@ -45,6 +45,7 @@ Two options are arguments of `stage()`, not settings: `overlap=True`, and `order
 |---|---|---|
 | `ram_in_memory` | `false` | read the tensors of streamed blocks into memory of their own while loading, not mapped from the file |
 | `ram_read_threads` | `1` | threads that do that reading |
+| `pin_ram` | `false` | keep the tensors of streamed blocks in page-locked (pinned) memory. They are read while loading, and then copy to the GPU about 2.5 times faster than from ordinary memory (measured on PCIe 5). Pinned memory cannot be swapped out. `trash-panda chat` turns it on |
 | `min_free_ram` | `"auto"` | RAM kept free for the system: `"auto"` or a size such as `"2GB"` |
 | `ram_reserve_fraction` | `0.08` | `"auto"` keeps this share of the machine's RAM free ... |
 | `ram_reserve_min_gb` | `1.0` | ... but at least this many GiB |

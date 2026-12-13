@@ -11,7 +11,7 @@ pip install dumpsterpanda
 The package is imported as `trash_panda`. The weights have to be in safetensors format: one file, a folder of shards,
 or the index json of a sharded checkpoint.
 
-For the command line (`trash-panda plan` and `trash-panda info`), install `dumpsterpanda[cli]` instead.
+For the command line (`trash-panda plan` and `trash-panda info`), install `dumpsterpanda[cli]` instead, and `dumpsterpanda[chat]` for `trash-panda chat`.
 
 ## One model: `stage()`
 

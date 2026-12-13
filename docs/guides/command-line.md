@@ -1,6 +1,6 @@
 # Command line
 
-Two commands look at a checkpoint without loading it. `trash-panda info` says what is in the file, and
+`trash-panda chat` chats with a language model that streams through the GPU. Two other commands look at a checkpoint without loading it. `trash-panda info` says what is in the file, and
 `trash-panda plan` says where the blocks of the model would live on this machine. Both read only the headers of the
 safetensors file; no weights are loaded. `trash-panda trace` shows a run that was recorded, in the browser, and
 `trash-panda config` prints the settings and what they are now. `trash-panda hardware` prints what this machine has, for
@@ -16,6 +16,17 @@ pip install "dumpsterpanda[cli]"
 
 The extra adds [Typer](https://typer.tiangolo.com) and [Rich](https://rich.readthedocs.io). Without it, the command
 stops and says which package to install; `import trash_panda` does not need them.
+
+`trash-panda chat` has an extra of its own, because it also needs `transformers`, `huggingface_hub`, `prompt_toolkit` and
+PyTorch:
+
+```
+pip install "dumpsterpanda[chat]"
+```
+
+It lists PyTorch with a lower bound only (`torch>=2.1`), so a build that is installed already, a CUDA build included, is
+kept, and one is fetched only when there is none. With `pipx`, use `pipx install "dumpsterpanda[chat]"`: its environment
+cannot see a PyTorch that is installed outside it, so it gets its own.
 
 !!! note "Command not found"
     `pip` puts the `trash-panda` command in a folder of the environment it installs into (`Scripts` or `bin`). Inside an
@@ -137,6 +148,84 @@ WARNING: 4 blocks will be read from disk on every pass; this is slow unless the 
 `--blocks` also prints one row for every block with its tier. All options are on the
 [command line reference](../reference/cli.md); they are the arguments of
 [`plan()`](../reference/planning.md#trash_panda.offload.planner.plan).
+
+## `trash-panda chat`
+
+```
+trash-panda chat [MODEL] [OPTIONS]
+```
+
+opens a chat in the terminal with a language model. The model is loaded the way
+[`TrashPandaModel`](transformers.md) loads it, so a model larger than the GPU runs, with the blocks that do not fit streaming
+through it. Without `MODEL` you choose from the models on your machine:
+
+```text
+Models in ~/.cache/huggingface/hub (Hugging Face cache)
+╭──────────────────────────────────────────────────────────────────────╮
+│ ❯ Qwen/Qwen3-8B                             16.4 GB  streams         │
+│   Qwen/Qwen2.5-3B-Instruct                   6.2 GB  fits on the GPU │
+│   Other: a Hub repo id or a folder ...                               │
+╰──────────────────────────────────────────────────────────────────────╯
+ ↑↓ move · enter choose · e change folder · ctrl-x quit
+```
+
+The screen is drawn in color, with a banner above the list. After a model is chosen, it loads and the chat begins:
+
+![trash-panda chat: the banner, the models in the Hugging Face cache with their sizes and whether they fit on the GPU, the header of the loaded model, a question with its streamed reply and speed, and the input box](../assets/chat-start.png)
+
+### Choosing a model
+
+* **The list** shows the models in one folder, with their size on disk and a note on whether they fit. `fits on the GPU` means
+  the weights, the cache for `--max-context` tokens and 1 GB for activations fit in the free VRAM; `streams` means some blocks
+  will stream. It is an estimate from file sizes, and the plan made at load time is the real answer. With no CUDA GPU the note
+  is left out.
+* **The folder** is the Hugging Face cache until you change it. Press `e` and type a folder (or `cache` for the Hugging Face
+  cache again); it is saved in `chat.json` in `TRASH_PANDA_HOME` and used the next time. `TRASH_PANDA_MODEL_DIR` overrides the
+  saved folder, and `--models-dir` overrides both for one run.
+* **What is listed.** A model is a folder with a `config.json` and weights called `model*.safetensors`. The Hugging Face cache
+  is read as it is stored (`models--owner--name/snapshots/...`), and a folder of model folders is read one or two levels deep.
+  Diffusers pipelines, GGUF files and other weight names are not listed.
+* **Other** takes a Hub repo id or a folder. A folder with models in it is listed in place of the default for the rest of that
+  run (the saved folder does not change); a folder that is a model itself is chosen right away; an empty answer goes back.
+* **Keys:** `↑` `↓` (or `k` `j`) move, `Enter` chooses, `e` changes the folder, and `Ctrl-X` (or `Ctrl-C`, `Ctrl-D`, `q`)
+  quits.
+
+`MODEL` can also be given on the command line, as a folder or a repo id. A repo id is looked for in the Hugging Face cache
+first. When it is not there, the command reads its size from the Hub and asks before it downloads anything:
+
+```text
+Qwen/Qwen3-8B is not downloaded. It is 16.4 GB. Download it? [y/N]:
+```
+
+### Chatting
+
+After the model loads, a header shows the model, its dtype, the context, the GPU, and how many GB of the weights are on the GPU
+and how many stream. Type a message in the box and press `Enter`; the box becomes a quiet one with your message, and the reply
+streams in below it as markdown, followed by a dim line with its tokens, speed and time.
+
+| Key | What it does |
+|---|---|
+| `Enter` | send the message |
+| `↑` `↓` | bring back an earlier message |
+| `Ctrl-C` | at the prompt, clear the line; while a reply streams, stop it (what came so far stays) |
+| `Ctrl-X` | leave (`Ctrl-D` on an empty line, and `/exit`, do too) |
+| `/help` | show the keys |
+
+* Each message is answered on its own: the model does not see the earlier ones. A model's chat template is used when it has
+  one, with its thinking mode switched off (`enable_thinking=False`).
+* `--max-context` (default 4096) is the longest message and reply together. The VRAM for the cache of that many tokens is kept
+  free of weights (see [long contexts](transformers.md#long-contexts-and-the-kv-cache)). A message that does not fit is
+  refused, and a reply is cut short so that both fit. `--max-new-tokens` (default 512) is the longest reply.
+* The streamed blocks are kept in pinned memory (`pin_ram`), which makes them copy to the GPU about 2.5 times faster than from
+  ordinary memory. They are read when the model loads, which takes longer, and they cannot be swapped out.
+* Without a terminal (input piped in, for example) the same choices are asked as plain prompts.
+
+How fast it is depends on how much of the model streams. Measured on an RTX 5070 Ti on PCIe 5.0 x16, Qwen3-8B in bf16 (16.4 GB,
+of which about 4 GB streamed) gave about 10 tokens per second, and Qwen2.5-3B, which fits on the GPU, 55 to 87.
+
+A model that cannot be loaded, such as one with a quantization config (GPTQ, AWQ, bitsandbytes), or files that `transformers`
+would have to fuse or split (some mixture-of-experts checkpoints), stops with the message of the loader before the chat begins.
+See the [limitations](../project/limitations.md#transformers-models).
 
 ## `trash-panda trace`
 

@@ -50,6 +50,31 @@ from .report import LoadReport
 KeyMap = Union[None, Dict[str, str], Callable[[str], str]]
 
 
+_pin_failed = False
+
+
+def _pin(t: torch.Tensor) -> torch.Tensor:
+    """The tensor in page-locked memory, from which a copy to the GPU runs at the speed of the bus (a copy from pageable memory,
+    such as a tensor mapped from the file, is about 2.5 times slower on PCIe 5). A tensor that is pinned already is returned
+    as it is; when the memory cannot be pinned, so is the tensor, with a warning the first time."""
+    global _pin_failed
+    if t.is_pinned():
+        return t
+    try:
+        return t.pin_memory()
+    except RuntimeError as err:
+        if not _pin_failed:
+            _pin_failed = True
+            warnings.warn(f"trash-panda: could not pin the tensors of the streamed blocks ({err}); they stay in pageable memory, "
+                          "which copies to the GPU more slowly.", stacklevel=2)
+        return t
+
+
+def _should_pin(requested: bool, device) -> bool:
+    """Pinning needs a CUDA device to copy to; without one it would only take memory."""
+    return bool(requested) and torch.cuda.is_available() and str(device).startswith("cuda")
+
+
 def _read_pair(ck: Checkpoint, key: str, scale_key: Optional[str]):
     """A tensor and its scale, each read with one big read into memory of its own. Runs on a reader thread."""
     return ck.read_tensor(key), (ck.read_tensor(scale_key) if scale_key is not None else None)
@@ -199,6 +224,7 @@ def stream_load(
     defer_prefixes: Sequence[str] = (),
     ram_in_memory: Optional[bool] = None,
     ram_in_memory_prefixes: Optional[Sequence[str]] = None,
+    pin_ram: Optional[bool] = None,
     compute_dtype: Union[str, torch.dtype] = "bf16",
     storage_dtype: Union[None, str, torch.dtype] = "auto",
     device: Optional[str] = None,
@@ -218,6 +244,9 @@ def stream_load(
                          TRASH_PANDA_RAM_IN_MEMORY setting). A mapped RAM tier is not read at all here, only on first use
       ram_in_memory_prefixes  only the RAM-tier blocks with these prefixes are read into memory; the others stay
                          mapped from the file. When it is given, `ram_in_memory` is not used
+      pin_ram            keep the RAM tier in page-locked (pinned) memory (default: the TRASH_PANDA_PIN_RAM setting). Every
+                         streamed tensor is read here, not on first use, and copies to the GPU at the speed of the bus
+                         instead of about 2.5 times slower. Needs a CUDA device; without one it does nothing
     Anything else is expanded to `compute_dtype` on `device` right away.
 
     key_map  optional dict or function mapping checkpoint key -> model name.
@@ -262,6 +291,7 @@ def stream_load(
     cfg = config.current()
     in_memory = cfg.ram_in_memory if ram_in_memory is None else bool(ram_in_memory)
     memory_prefixes = None if ram_in_memory_prefixes is None else tuple(ram_in_memory_prefixes)
+    pin = _should_pin(cfg.pin_ram if pin_ram is None else pin_ram, device)
     spent = defaultdict(float)                               # seconds per tier, for the profile
     ram_jobs: list = []                                      # streamed tensors to read into memory of their own, after the rest
     ram_read = {"seconds": 0.0, "bytes": 0}                  # what that took, for the profile
@@ -291,18 +321,22 @@ def stream_load(
             dest = device if tier == "gpu_raw" else "cpu"
             to_dest = copy if copy is not None and tier == "gpu_raw" else (lambda t, d: t.to(d))
             raw = to_dest(raw, dest)
+            if tier == "ram" and pin:
+                raw = _pin(raw)
             if tier == "gpu_raw" and kind == Kind.CAST and cast_at_load(raw.dtype, cdt, sdt, scale is not None):
                 raw = raw.to(cdt)                           # once, on the device, instead of on every run (cast_at_load)
             _assign(model, target, raw)
             nbytes = raw.numel() * raw.element_size()
             if scale is not None:
                 scale = to_dest(scale, dest)
+                if tier == "ram" and pin:
+                    scale = _pin(scale)
                 _set_scale(model, target, scale)
                 nbytes += scale.numel() * scale.element_size()
             report.add(tier, nbytes, kind.value if kind is not None else None)
             if tr is not None and tier == "gpu_raw":
                 tr.load(target, nbytes, began, tr.now(), "chunked" if copy is not None else "mmap" if ck.mapped else "read")
-            elif tr is not None and tier == "ram" and preloaded is None:     # left mapped from the file: nothing is read now
+            elif tr is not None and tier == "ram" and preloaded is None and not pin:     # left mapped from the file: nothing is read now
                 tr.mapped(target, nbytes)
 
     with ck:

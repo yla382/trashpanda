@@ -22,6 +22,38 @@ planned. Nothing here is promised or scheduled.
 * The number of pinned buffers as a tested option (`TRASH_PANDA_PINNED_BUFFERS`, 3 or 4 instead of 2), if the
   profile's "worker waited for a free pinned buffer" line shows the worker is held up by them.
 
+## LLM support
+
+Measured on Qwen3-8B (bf16, 16.4 GB) on an RTX 5070 Ti with PCIe 5.0 x16, decoding with `generate()`: a token took 229 ms
+(4.4 tok/s), of which 221 ms was the copy of the 3.9 GB that streams, from pageable memory at about 17 GB/s. Pinned memory
+reaches about 47 GB/s on the same link, and `pin_ram` brought the token to 100 ms (10 tok/s). The matrix multiplications
+take about 21 ms of a token, so the items below are ways to move fewer bytes or to share each copy among more tokens.
+
+* **A leaner expansion of fp8 weights.** With `storage_dtype="fp8"` the whole of Qwen3-8B fits on the GPU (9.4 GB), but a token
+  still took 201 ms, about 195 ms of it in the expansion to the compute dtype: `expand()` converts to float32, multiplies by
+  the scale and converts again, which moves about 130 GB per token. Converting straight to the compute dtype, or in one fused
+  kernel, would move 25 to 55 GB or less. An estimate of the result is 8 to 10 tok/s with everything resident, and more once
+  the fp8 weights that still stream are pinned.
+* **Speculative decoding.** A small draft model that stays resident proposes several tokens and the large model checks them in
+  one pass, so its weights are copied and expanded once for several tokens. `transformers` supports it through
+  `assistant_model=` when the two share a tokenizer. It helps with bf16 and fp8 alike, and the draft model has to be planned
+  in the same VRAM budget.
+* **How much accuracy fp8 storage costs.** `quantize_fp8` keeps one scale for a whole matrix, so one large weight makes the scale
+  coarse for the rest. All 64 tokens of one greedy run of Qwen3-8B matched bf16, which is not a measurement. Before fp8 is offered
+  in the chat, compare the perplexity and the agreement of greedy tokens with bf16 on some text, and try a scale for each row if
+  the loss is too large.
+* **No expansion at all.** A matrix multiplication on the fp8 weights themselves (`torch._scaled_mm` on GPUs with native fp8,
+  which also rounds the activations to fp8), or a kernel that expands inside the multiplication and keeps the accuracy of
+  weight-only fp8. Decoding would then be limited by reading the weights from GPU memory. A timing of one real weight matrix,
+  with its error against bf16, would show whether it is worth building.
+* **Pinned weights and the prefetcher.** With `lookahead` above 0 a streamed tensor is copied through a pinned buffer of the
+  pool first. When `pin_ram` has already pinned the tensor, that first copy could be skipped. `pin_ram` is off by default,
+  because it reads every streamed tensor while loading, and `trash-panda chat` turns it on; whether it should be the default
+  depends on how long that read takes on slower disks.
+* **`trash-panda chat`.** A conversation history across messages (each message is answered on its own today), a switch for the
+  thinking mode of models that have one (it is off), a `--storage-dtype` option once the accuracy of fp8 is known, and a
+  quiet load (the library prints the line about the saved block order while a model loads).
+
 ## Compatibility
 
 * **The rest of the KV-cache budget.** `max_context` keeps room for the cache of a model whose layers all keep a full key and

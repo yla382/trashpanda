@@ -21,6 +21,7 @@ Fills a meta-device model from a checkpoint. Pass a `plan`, or give the prefixes
 | `defer_prefixes` | `()` | resident blocks left on the meta device, to be loaded later |
 | `ram_in_memory` | `None` | read the RAM tier into memory instead of mapping it (default: the setting) |
 | `ram_in_memory_prefixes` | `None` | read only the RAM-tier blocks with these prefixes into memory |
+| `pin_ram` | `None` | keep the RAM tier in page-locked (pinned) memory, so it copies to the GPU at the speed of the bus (default: the setting). Every streamed tensor is read while loading. It needs a CUDA device and does nothing without one; memory that cannot be pinned stays as it is, with a warning |
 | `compute_dtype` | `"bf16"` | the dtype everything else is expanded to |
 | `storage_dtype` | `"auto"` | the dtype the weights wait in |
 | `device` | `None` | the compute device (default: CUDA if available, else CPU) |
