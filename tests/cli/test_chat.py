@@ -421,6 +421,7 @@ def test_missing_libraries_stop_the_command_with_the_install_command(monkeypatch
 # -- the input box
 
 def type_into_box(keys, history=None):
+    pytest.importorskip("prompt_toolkit")                              # an extra of its own (chat); the tests of the other extras do not have it
     from prompt_toolkit.history import InMemoryHistory
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
@@ -445,6 +446,7 @@ def test_ctrl_c_clears_the_line_and_does_not_leave():
 
 
 def test_the_up_key_brings_back_an_earlier_message():
+    pytest.importorskip("prompt_toolkit")
     from prompt_toolkit.history import InMemoryHistory
 
     history = InMemoryHistory()
@@ -453,6 +455,7 @@ def test_the_up_key_brings_back_an_earlier_message():
 
 
 def test_the_input_box_has_the_width_that_was_asked_for_and_a_space_after_its_border():
+    pytest.importorskip("prompt_toolkit")
     import io
     import re
 
