@@ -61,6 +61,7 @@ class Plan:
     vram_budget: int = 0
     ram_budget: int = 0
     headroom_bytes: int = 0              # VRAM kept free for activations when the plan was made (taken off the VRAM budget)
+    reserve_bytes: int = 0               # the part of the headroom that the caller asked to keep for itself (reserve_vram)
     spare_staging_bytes: int = 0         # VRAM of the staging above that the look-ahead no longer uses (set by the prefetcher)
     warnings: List[str] = field(default_factory=list)
     source: str = "auto"                 # "auto" or "manual"
@@ -138,6 +139,8 @@ class Plan:
             lines.append(f"  room reserved for the block that runs: {fmt_bytes(self.stream_buffer_bytes)}")
         if self.staging_bytes:
             lines.append(f"  room reserved for blocks staged ahead (look-ahead {self.lookahead}): {fmt_bytes(self.staging_bytes)}")
+        if self.reserve_bytes:
+            lines.append(f"  VRAM reserved for the caller (reserve_vram, in the headroom): {fmt_bytes(self.reserve_bytes)}")
         if self.vram_budget:
             lines.append(f"  VRAM budget: {fmt_bytes(self.vram_budget)}   RAM budget: {fmt_bytes(self.ram_budget)}")
         for w in self.warnings:
@@ -329,6 +332,7 @@ def plan(
     max_vram: Union[None, int, str] = None,
     headroom_vram: Union[None, int, str] = None,
     activation_vram: Union[None, int, str] = None,
+    reserve_vram: Union[None, int, str] = None,
     max_ram: Union[None, int, str] = None,
     min_free_ram: Union[None, int, str] = None,
     allow_disk: bool = True,
@@ -349,6 +353,8 @@ def plan(
     max_vram         VRAM to use (default: what is free right now)
     headroom_vram    VRAM kept free for activations, the CUDA context and other programs (default "1.0GB")
     activation_vram  measured GPU memory the activations need (see measure_activation_vram); replaces headroom_cram
+    reserve_vram     VRAM kept free for something that is made after the plan, such as the KV cache that generate() creates (default
+                     0). It is taken off the VRAM budget on top of the headroom, and stays kept back when blocks are promoted
     max_ram          RAM to use for streamed blocks (default: what is available right now)
     min_free_ram     RAM kept free for the operating system and other programs ("auto": 8% of the machine's RAM, 1 to 4GB)
     allow_disk       blocks that do not fit in RAM stay in the checkpoint file (slow) instead of RAM
@@ -420,7 +426,9 @@ def plan(
         headroom = activation + margin
     else:
         headroom = parse_bytes(headroom_vram) or 0
-    
+    reserve = parse_bytes(reserve_vram) or 0
+    headroom += reserve
+
     vram_cap = parse_bytes(max_vram)
     vram_budget = (vram_cap if vram_cap is not None else hw.vram_free) - headroom
     vram_budget = max(vram_budget, 0)
@@ -530,6 +538,7 @@ def plan(
         vram_budget=vram_budget,
         ram_budget=ram_budget,
         headroom_bytes=headroom,
+        reserve_bytes=reserve,
         warnings=warnings,
         source="auto",
     )

@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.5] - 2026-12-12
+### Added
+- `reserve_vram` in `plan()` (default 0): VRAM kept free for something that is made after the plan, such as the KV cache that `generate()` creates. It is added to the headroom, so it is taken off the VRAM budget and stays kept back when blocks are promoted. `Plan.reserve_bytes` holds it, and the plan summary shows it
+- `max_context` and `max_batch` (default `None` and 1) in `TrashPandaModel.from_pretrained()` and `load()`: the longest sequence (prompt and new tokens) and the most sequences that `generate()` will run. The size of the KV cache for them is worked out from the model's config (`2 * layers * KV heads * head dimension * bytes of the compute dtype * tokens * sequences`) and added to `reserve_vram`, so the plan keeps room for it. Nothing is allocated: `generate()` makes its usual cache, which grows into the room. `model.generate()` raises a `ValueError` before it runs for a call whose sequences times tokens are more than `max_batch * max_context` (beams and `num_return_sequences` count as sequences). `model.trash_panda` holds `max_context` and `max_batch`
+- `trash_panda.transformers.kv_cache`: `kv_cache_bytes()`, `guard_generate()` and `call_tokens()`. A model whose layers do not all keep a full key and value for each token (`layer_types` other than `full_attention`, sliding window, compressed keys) is refused with `NotImplementedError` when `max_context` is given
+- `--max-context` in `trashpanda-benchmarking/kv_cache_check.py`
+- Tests: `tests/transformers/test_kv_cache.py` (the size against the measured cache, the fallbacks of the config, the refused layouts, the reserve in the plan, and the checks of `generate()`) and two tests of `reserve_vram` in `tests/offload/test_planner.py`
+- Docs: the transformers guide and reference, the planning reference, the limitations and the roadmap
+
+### Notes
+- Measured on Qwen3-8B with 7.8 GiB of VRAM free (RTX 5070 Ti), the default plan, `max_context=8256`: it kept 1.22 GB for the cache and ran 1024 and 8192 tokens, where the same plan without it ran out of VRAM at 8192. The cache was 1.213 GB at 8223 tokens, and the cached tokens matched an uncached run at both lengths
+- Without `max_context` nothing changes, and diffusers pipelines never use it
+- Not done: a static cache, and sizes for sliding-window, linear-attention and compressed caches (see the roadmap). A cache that is made some other way than by `generate()` is not capped
+- Tests: 1138 passed and 42 skipped on CPU
+
 ## [0.3.4] - 2026-12-10
 ### Added
 - Reading ComfyUI `int8_tensorwise` weights, with or without ConvRot, in `stream_load()`, `stage()`, `Coordinator` and `install_offload()`. A quantized layer is stored as `<module>.weight` (int8, `[N, K]`), `<module>.weight_scale` (float32, one value per row or one for the weight) and `<module>.comfy_quant` (uint8 bytes of a json such as `{"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 256}`). The weight waits in its compact form in every tier (one byte per weight in the file, in RAM and on the GPU) and is expanded to the compute dtype on the compute device each time its block runs, one block at a time, like fp8: the int8 tensor crosses the PCIe bus, not an expanded one. With ConvRot the expansion also undoes the rotation (the weights were rotated in groups of `convrot_groupsize` input values by a normalized Hadamard matrix, which is its own inverse). The options are read from the top level of the json or from a nested `params` object, the top level first

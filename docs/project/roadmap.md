@@ -24,12 +24,11 @@ planned. Nothing here is promised or scheduled.
 
 ## Compatibility
 
-* **A size for the KV cache.** Trash-panda plans only the weights. The cache that `generate()` creates goes on the GPU and
-  takes whatever VRAM is left, so a long context can run out of memory. The wrapper would take the longest sequence to run
-  (`max_context`), work out the size of the cache from the model's config, take it off the VRAM budget of the plan, and set
-  `cache_implementation="static"` and `max_cache_len` on the generation config, so `generate()` builds the cache itself. The
-  static cache only sets a floor, because `generate()` grows it for a longer call, so the wrapper also checks the length of
-  each call. Later, the wrapper could build the `StaticCache` itself and pass it to `generate()`.
+* **The rest of the KV-cache budget.** `max_context` keeps room for the cache of a model whose layers all keep a full key and
+  value per token. Two parts are open: sizing the other layouts (sliding-window layers, linear attention, compressed keys),
+  which are refused today, and a static cache (`cache_implementation="static"` with `max_cache_len`, or a `StaticCache` that the
+  wrapper builds and passes to `generate()`), which would allocate the room instead of only keeping it free and so make the
+  limit hold. It is worth doing if a benchmark shows a gain, or if a cache made some other way runs out of VRAM.
 * **Weights kept in float32 (`_keep_in_fp32_modules`).** Some models keep chosen weights in float32 whatever the dtype of
   the rest. How the planner sizes them and how the loader handles them has to be tested on a real model.
 * **`model.to(...)` and `pipeline()` of `transformers`** on a streamed model. `pipeline()` calls `model.to(device)` unless the

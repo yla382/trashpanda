@@ -419,3 +419,18 @@ def test_the_commit_warning_does_not_name_an_operating_system(tiny_checkpoint):
     found = [w for w in auto(path, h).warnings if "reserve" in w]
     assert len(found) == 1
     assert "Windows" not in found[0] and "paging file too small" not in found[0]
+
+
+def test_reserve_vram_comes_off_the_budget_on_top_of_the_headroom(tiny_checkpoint):
+    path = tiny_checkpoint[1]
+    hardware = hw(4 * _GB, 10 ** 9)
+    p = plan(meta_model(), path, compute_dtype="fp32", hardware=hardware, headroom_vram="1GB", reserve_vram="1.5GB")
+    assert p.vram_budget == 4 * _GB - 1_000_000_000 - 1_500_000_000
+    assert p.reserve_bytes == 1_500_000_000 and p.headroom_bytes == 2_500_000_000
+    assert "reserve_vram" in p.summary()
+
+
+def test_without_reserve_vram_the_plan_is_unchanged(tiny_checkpoint):
+    path = tiny_checkpoint[1]
+    p = plan_with(path, hw(4 * _GB, 10 ** 9))
+    assert p.vram_budget == 4 * _GB and p.reserve_bytes == 0 and "reserve_vram" not in p.summary()

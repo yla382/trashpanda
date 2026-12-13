@@ -19,6 +19,7 @@ Decides where each block lives. Every argument that is set overrides the automat
 | `max_vram` | `None` | VRAM to use (default: what is free now) |
 | `headroom_vram` | `None` | VRAM kept free for activations (setting `headroom_vram`, `"1.0GB"`) |
 | `activation_vram` | `None` | measured activation memory; replaces `headroom_vram` |
+| `reserve_vram` | `None` | VRAM kept free for something that is made after the plan, such as the KV cache of `generate()` (default 0). It is added to the headroom, and `Plan.reserve_bytes` holds it. `TrashPandaModel` sets it from `max_context` |
 | `max_ram` | `None` | RAM to use for streamed blocks (default: what is available now) |
 | `min_free_ram` | `None` | RAM kept free for the system (setting `min_free_ram`, `"auto"`) |
 | `allow_disk` | `True` | blocks that do not fit in RAM stay in the file instead (slow) |

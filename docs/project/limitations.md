@@ -48,8 +48,6 @@ streamed. It has these limits:
   `cuda:0`). Call the model and `generate()` directly
 * **Weights that a model keeps in float32** (`_keep_in_fp32_modules`, for example the `wo` layers of a T5) are expanded to the
   compute dtype like the others
-* **The KV cache** stays where `generate()` puts it, on the device the model runs on. The cache option of `transformers` that
-  moves it to the CPU is not connected to the offloading of the weights
 * **Weights must be safetensors called `model`**: one file, or shards with an index, of one variant. Other names, `.bin` and GGUF
   files are not read
 * **Quantized models and some fp8 files are refused** with a message: a `quantization_config` (GPTQ, AWQ, bitsandbytes and the
@@ -77,7 +75,6 @@ direction, or come after it. They are planned, but not prioritized yet:
   generation
 * **Batching for language models**, so one weight copy serves many sequences
 * **Multi-GPU support**
-* **A KV-cache budget for language models**, from the context length you intend to use
 * **4-bit and 8-bit storage** (for example NF4 with `bitsandbytes`, or our own implementation), to fit more of the
   model in RAM and on the GPU and halve the traffic
 * **fp8 checkpoints with block-wise scales** (the `weight_scale_inv` layout used on the Hugging Face Hub), with one

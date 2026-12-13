@@ -50,9 +50,35 @@ that exists is used as a folder; `hub=True` and `hub=False` force one or the oth
 | `device` | CUDA if there is one | Where the blocks run |
 | `variant` | `None` | `"fp16"` and so on, for the weights that are fetched and read |
 | `key_map` | `None` | Checkpoint name to model name, for names that the pairing cannot find by itself. It goes first |
+| `max_context` | `None` | The longest sequence (prompt and new tokens) that `generate()` will run. The plan keeps room for its KV cache, and `generate()` refuses a longer call: see [below](#long-contexts-and-the-kv-cache) |
+| `max_batch` | `1` | The most sequences that `generate()` will run at once, for the room kept with `max_context` |
 | `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... | | The arguments of [`plan()`](../reference/planning.md#trash_panda.offload.planner.plan) |
 
 Every argument, the two phases and the errors are in the [reference](../reference/transformers.md).
+
+## Long contexts and the KV cache
+
+The plan covers the weights. The KV cache that `generate()` creates comes later, on the GPU, and takes the VRAM that is left, so
+with the default plan a long context can run out of memory (Qwen3-8B with 8 GB free did at 8192 tokens). Give the longest
+sequence you will run, and the plan keeps room for its cache:
+
+```python
+model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "Qwen/Qwen3-8B", max_context=8192)
+```
+
+The size is worked out from the model's config, `2 * layers * KV heads * head dimension * bytes of the compute dtype` for each
+token: 147 KB for Qwen3-8B in bf16, so 1.2 GB for 8192 tokens. It is added to `reserve_vram` of
+[`plan()`](../reference/planning.md), which takes it off the VRAM budget, so fewer blocks stay on the GPU and more of them stream.
+The plan summary shows it.
+
+* Nothing is allocated. `generate()` makes its usual cache, which grows into the room that was kept.
+* `max_context` counts the prompt and the new tokens together. `max_batch` is the number of sequences; beams and
+  `num_return_sequences` count as sequences. `generate()` raises a `ValueError` before it runs when the sequences times their
+  tokens are more than `max_batch * max_context`. A call that goes around `generate()`, such as a forward pass with a cache of
+  your own, is not checked.
+* A model whose layers do not all keep a full key and a value for each token (sliding window, linear attention, compressed
+  keys) is refused with `NotImplementedError` when `max_context` is given, because its cache is not sized yet.
+* Without `max_context` nothing is kept for the cache and `generate()` is not checked, as before.
 
 ## Two phases
 
