@@ -29,6 +29,7 @@ from . import trace as _trace
 from .blocks import module_nbytes
 from .checkpoint import Checkpoint
 from .depth import DepthTuner
+from . import fp8_matmul
 from .formats import SCALE_SUFFIX, QuantInfo, expand
 from .hardware import _process_memory, _read_ram
 from .loader import OffloadState, _navigate
@@ -910,6 +911,8 @@ def offload_blocks(
     names: Optional[Iterable[str]] = None,
     hint: bool = True,
     quant: Optional[Dict[str, QuantInfo]] = None,
+    fused_expand: Optional[bool] = None,
+    fused_matmul: Optional[bool] = None,
 ) -> OffloadHandle:
     """Low-level: wrap each block so its weights are expanded on `device` only while it runs.
 
@@ -920,7 +923,13 @@ def offload_blocks(
     `names` gives each block a name, for the order file and for messages. `hint` is False for a block that is
     installed while the model runs, which has no place in the order given.
     `quant` maps the names of a block's int8 weights (relative to the block) to their QuantInfo; with it the block is
-    given one entry, so pass it for a single block (install_offload() does)."""
+    given one entry, so pass it for a single block (install_offload() does).
+    `fused_expand` expands scaled fp8 weights in one GPU kernel (default: the TRASH_PANDA_FUSED_EXPAND setting, off).
+    `fused_matmul` leaves the fp8 weight of an nn.Linear unexpanded and multiplies by it in one kernel when a token is
+    decoded (default: the TRASH_PANDA_FUSED_MATMUL setting, off); see fp8_matmul.py."""
+    cfg    = config.current()
+    fused  = cfg.fused_expand if fused_expand is None else bool(fused_expand)
+    matmul = cfg.fused_matmul if fused_matmul is None else bool(fused_matmul)
     names  = list(names) if names is not None else None
     dev    = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     handle = OffloadHandle()
@@ -1011,7 +1020,12 @@ def offload_blocks(
                 else:
                     raw, scale = orig, entry.scales.get(name)
                 q = entry.quant.get(name)
-                t = expand(raw, scale, compute_dtype, dev, q) if (raw.is_floating_point() or q is not None) else raw.to(dev)
+                if matmul and fp8_matmul.wants(owner, leaf, is_param, raw, scale, q):
+                    w8 = raw.to(dev, non_blocking=True)                    # stays fp8: the patched forward multiplies by it
+                    owner._parameters[leaf] = nn.Parameter(w8, requires_grad=False)
+                    fp8_matmul.patch(owner, w8, scale, compute_dtype, fused)
+                    continue
+                t = expand(raw, scale, compute_dtype, dev, q, fused) if (raw.is_floating_point() or q is not None) else raw.to(dev)
 
                 if is_param:
                     owner._parameters[leaf]  = nn.Parameter(t, requires_grad=False)
@@ -1020,6 +1034,7 @@ def offload_blocks(
 
         def restore(slots=slots):
             for _name, owner, leaf, is_param, orig in slots:
+                fp8_matmul.unpatch(owner)
                 if is_param:
                     owner._parameters[leaf] = orig
                 else:
@@ -1046,6 +1061,8 @@ def offload_blocks(
                     stored = _entry.stored_nbytes()
                     freed = (_entry.name, tier, stored) if prefetcher.watching else None
                     held = [list(_entry.slots), dict(_entry.scales)]   # the entry holds the original tensors: these keep the memory alive
+                    for _slot in held[0]:
+                        fp8_matmul.unpatch(_slot[1])                    # a layer that multiplies by its fp8 weight gets its own forward back
                     _entry.slots.clear()
                     _entry.scales.clear()
                     _to_meta(_block)
@@ -1187,8 +1204,13 @@ def install_offload(
     order: Optional[Iterable[str]] = None,
     order_file_destination: Union[str, Path, None] = None,
     pool: Optional[_PinnedPool] = None,
+    fused_expand: Optional[bool] = None,
+    fused_matmul: Optional[bool] = None,
 ) -> OffloadHandle:
     """Install the offload hooks for every block in the plan (defaults to the plan used by stream_load).
+    `fused_expand` expands scaled fp8 weights in one GPU kernel (default: the TRASH_PANDA_FUSED_EXPAND setting, off).
+    `fused_matmul` multiplies by the fp8 weight of an nn.Linear without expanding it, when one token is decoded (default: the
+    TRASH_PANDA_FUSED_MATMUL setting, off).
     `pool` is a pinned pool that the caller owns and that outlives the handle (a Coordinator passes one); by default the
     handle makes its own and drops it when it is removed.
     `order` names blocks (by prefix) that run first, in that order; the others follow in the plan's order. It tells the
@@ -1231,7 +1253,8 @@ def install_offload(
             _defer_block(
                 block, name, pre, handle,
                 lambda block=block, name=name, quant=_block_quant(state, b.prefix): offload_blocks(
-                    [block], device=dev, compute_dtype=cdt, prefetcher=pre, names=[name], hint=False, quant=quant
+                    [block], device=dev, compute_dtype=cdt, prefetcher=pre, names=[name], hint=False, quant=quant,
+                    fused_expand=fused_expand, fused_matmul=fused_matmul,
                 ),
             )
             continue
@@ -1243,7 +1266,7 @@ def install_offload(
                 return DiskReader(state.checkpoint, state.disk_keys, p)
         handle.extend(offload_blocks(
             [block], device=dev, compute_dtype=cdt, disk=reader_factory, prefetcher=pre, names=[name],
-            quant=_block_quant(state, b.prefix),
+            quant=_block_quant(state, b.prefix), fused_expand=fused_expand, fused_matmul=fused_matmul,
         ))
     if deferred is not None:
         loader = _BlockLoader(

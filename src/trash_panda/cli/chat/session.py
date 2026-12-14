@@ -57,7 +57,10 @@ def header(info) -> Text:
     """The card under the banner: model, dtype, context, the GPU, and the weights on it and streamed to it."""
     text = Text()
     text.append(info.name, style="bold")
-    text.append(f"  ·  {info.dtype}  ·  {info.context} context\n", style=DIM)
+    text.append(f"  ·  {info.dtype}", style=DIM)
+    if getattr(info, "storage", None):
+        text.append(f"  ·  {info.storage} weights", style="yellow")                 # the weights are stored smaller than the dtype they run in
+    text.append(f"  ·  {info.context} context\n", style=DIM)
     text.append(f"{info.gpu}  ·  ", style=DIM)
     text.append(f"{fmt_size(info.resident)} resident", style="green")
     text.append("  ·  ", style=DIM)

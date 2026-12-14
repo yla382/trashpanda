@@ -176,9 +176,10 @@ trash-panda chat
 
 opens a chat in the terminal with a language model, one command: it lists the models in your Hugging Face cache (or another
 folder, which you can set), and a model that is not downloaded is downloaded after you confirm its size. The weights stream
-through the GPU, so a model larger than the card runs. Replies stream in as they are made, and `Ctrl-C` stops one. On an RTX
-5070 Ti, Qwen3-8B in bf16 (16.4 GB, about 4 GB of it streamed) gave about 10 tokens per second. Each message is answered on its
-own for now. See the [command line guide](https://yla382.github.io/trashpanda/guides/command-line/#trash-panda-chat).
+through the GPU, so a model larger than the card runs. Replies stream in as they are made, and `Ctrl-C` stops one. A model that
+would not fit on the GPU is stored as fp8 (half the size, a small loss of accuracy that did not show in the perplexity of
+Qwen3-8B) and multiplied by directly from fp8, which is much faster: on an RTX 5070 Ti, Qwen3-8B (16.4 GB in bf16) ran at about
+10 tokens per second with 4 GB streaming, and at 39 to 47 as fp8. Each message is answered on its own for now. See the [command line guide](https://yla382.github.io/trashpanda/guides/command-line/#trash-panda-chat).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/yla382/trashpanda/main/assets/chat-start.png" width="700" alt="trash-panda chat: the banner, the models in the Hugging Face cache with their sizes and whether they fit on the GPU, the header of the loaded model, a question with its streamed reply and speed, and the input box">

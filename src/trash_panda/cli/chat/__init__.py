@@ -13,7 +13,7 @@ from rich.text import Text
 from ... import __version__
 from ...common.hub import is_repo_id
 from . import settings
-from .fit import free_vram, mark_fit
+from .fit import free_vram, mark_fit, streams_in_bf16
 from .banner import DIM, banner_lines
 from .models import display_name, find_models, is_text_model
 from .load import describe, find_or_fetch, load_model, require_libraries
@@ -85,6 +85,7 @@ def chat_command(
     max_context: int = typer.Option(4096, "--max-context", min=64, help="The longest message and reply together, in tokens. The VRAM for its cache is kept free."),
     max_new_tokens: int = typer.Option(512, "--max-new-tokens", min=1, help="The longest reply, in tokens."),
     max_vram: Optional[str] = typer.Option(None, "--max-vram", help='VRAM the model may use, for example "6GB" (default: what is free).'),
+    fp8: Optional[bool] = typer.Option(None, "--fp8/--no-fp8", help="Store the weights as fp8: half the size of bf16, faster when the model does not fit on the GPU, a small loss of accuracy. Default: only when the model would not fit in its own dtype."),
 ) -> None:
     """Chat with a language model. Each message is answered on its own, with no memory of the earlier ones."""
     require_libraries()
@@ -104,9 +105,10 @@ def chat_command(
         console.print("Nothing downloaded.", style=DIM, markup=False)
         raise typer.Exit()
 
+    use_fp8 = fp8 if fp8 is not None else bool(streams_in_bf16(folder, max_context))
     try:
-        with console.status(f"loading {chosen} ...", spinner="dots"):
-            model, tokenizer = load_model(folder, max_context, max_vram)
+        with console.status(f"loading {chosen}{' as fp8' if use_fp8 else ''} ...", spinner="dots"):
+            model, tokenizer = load_model(folder, max_context, max_vram, fp8=use_fp8)
     except (ValueError, NotImplementedError, OSError) as err:       # names that do not pair, a format that is not read, ...
         console.print(f"Could not load {chosen}: {err}", style="red", markup=False)
         raise typer.Exit(1)

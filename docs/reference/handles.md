@@ -19,6 +19,8 @@ Installs the hooks for every block in the plan of a loaded model. Returns an [`O
 | `order` | `None` | names of the blocks that run first; `None` reads and writes an order file |
 | `order_file_destination` | `None` | the folder of the order file |
 | `pool` | `None` | a pinned pool that outlives the handle |
+| `fused_expand` | `None` | expand scaled fp8 weights in one GPU kernel (default: the `fused_expand` setting) |
+| `fused_matmul` | `None` | multiply by the fp8 weight of an `nn.Linear` without expanding it, when one token is decoded (default: the `fused_matmul` setting) |
 
 ```python
 stream_load(model, path, plan=p)
@@ -41,6 +43,7 @@ are already on the device in the compute dtype are left alone. Returns an `Offlo
 | `lookahead` | `None` | blocks staged ahead (`0` turns prefetching off) |
 | `names` | `None` | a name per block, for the order file and for messages |
 | `profile` | `None` | print where the time goes |
+| `fused_expand`, `fused_matmul` | `None` | as for `install_offload()` |
 | `disk`, `prefetcher`, `hint` | | advanced |
 
 ```python

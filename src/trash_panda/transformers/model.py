@@ -82,7 +82,8 @@ class TrashPandaModel:
     @classmethod
     def load(cls, prepared: Prepared, *, order: Optional[Sequence[str]] = None,
              order_file_destination: Union[None, str, Path] = None, max_context: Optional[int] = None, max_batch: int = 1,
-             pin_ram: Optional[bool] = None, **plan_options):
+             pin_ram: Optional[bool] = None, fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None,
+             **plan_options):
         """Plan, read the weights of a Prepared into its model, and install the hooks. Returns the model, with
         `model.trash_panda` (the plan, the handle, the load report, the pairing, `release()`).
 
@@ -93,6 +94,12 @@ class TrashPandaModel:
                   a cache, and generate() is not checked
         pin_ram   keep the streamed blocks in page-locked memory, so they copy to the GPU at the speed of the bus (see
                   stream_load()). Default None: the TRASH_PANDA_PIN_RAM setting, off
+        fused_expand   expand scaled fp8 weights (`storage_dtype="fp8"`) in one GPU kernel instead of several passes. The same
+                  values, much faster; needs CUDA, Triton and a C compiler, and falls back to two passes without them.
+                  Default None: the TRASH_PANDA_FUSED_EXPAND setting, off
+        fused_matmul   when one token is decoded, multiply by the fp8 weight of an `nn.Linear` straight from fp8, in one kernel,
+                  without a copy in the compute dtype. About 4 times faster than expanding first; needs CUDA, Triton and a C
+                  compiler, and falls back to expanding without them. Default None: the TRASH_PANDA_FUSED_MATMUL setting, off
         **plan_options   the arguments of plan(): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ..."""
         model = prepared.model
         if max_context is not None:
@@ -104,7 +111,8 @@ class TrashPandaModel:
                              device=str(prepared.device), pin_ram=pin_ram)
         place_buffers(model, prepared.kept, prepared.device)
         tie_parameters(model, prepared.ties)
-        handle = install_offload(model, order=order, order_file_destination=order_file_destination)
+        handle = install_offload(model, order=order, order_file_destination=order_file_destination, fused_expand=fused_expand,
+                                 fused_matmul=fused_matmul)
         model.trash_panda = SimpleNamespace(plan=p, handle=handle, report=report, pairing=prepared.pairing,
                                             folder=prepared.folder, release=lambda: release(model, handle),
                                             max_context=max_context, max_batch=max_batch)
@@ -119,7 +127,7 @@ class TrashPandaModel:
                         hub: Optional[bool] = None, revision: Optional[str] = None, token: Optional[str] = None,
                         cache_dir: Union[None, str, Path] = None, local_files_only: bool = False,
                         max_context: Optional[int] = None, max_batch: int = 1, pin_ram: Optional[bool] = None,
-                        **plan_options):
+                        fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None, **plan_options):
         """The model in `source`, an instance of `model_class` (a class of transformers or an auto class), loaded and ready.
 
         source    a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`) that is fetched into the Hub's cache, the
@@ -131,7 +139,8 @@ class TrashPandaModel:
                   before the library's rules
         order, order_file_destination   as for install_offload()
         max_context, max_batch   as for load(): the room kept for the KV cache, and the check on generate()
-        pin_ram   as for load(): the streamed blocks in page-locked memory
+        pin_ram, fused_expand, fused_matmul   as for load(): the streamed blocks in page-locked memory, the one-kernel expansion
+                  of fp8, and the multiplication straight from fp8
         **plan_options   the arguments of plan(): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ...
 
         Raises NameMismatch when the names of the file and the model cannot be paired, and NotImplementedError for weights in a
@@ -140,4 +149,5 @@ class TrashPandaModel:
                                key_map=key_map, hub=hub, revision=revision, token=token, cache_dir=cache_dir,
                                local_files_only=local_files_only)
         return cls.load(prepared, order=order, order_file_destination=order_file_destination, max_context=max_context,
-                        max_batch=max_batch, pin_ram=pin_ram, **plan_options)
+                        max_batch=max_batch, pin_ram=pin_ram, fused_expand=fused_expand,
+                        fused_matmul=fused_matmul, **plan_options)

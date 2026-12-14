@@ -199,8 +199,8 @@ Qwen/Qwen3-8B is not downloaded. It is 16.4 GB. Download it? [y/N]:
 
 ### Chatting
 
-After the model loads, a header shows the model, its dtype, the context, the GPU, and how many GB of the weights are on the GPU
-and how many stream. Type a message in the box and press `Enter`; the box becomes a quiet one with your message, and the reply
+After the model loads, a header shows the model, its dtype (with `fp8 weights` when they are stored as fp8), the context, the GPU,
+and how many GB of the weights are on the GPU and how many stream. Type a message in the box and press `Enter`; the box becomes a quiet one with your message, and the reply
 streams in below it as markdown, followed by a dim line with its tokens, speed and time.
 
 | Key | What it does |
@@ -218,10 +218,16 @@ streams in below it as markdown, followed by a dim line with its tokens, speed a
   refused, and a reply is cut short so that both fit. `--max-new-tokens` (default 512) is the longest reply.
 * The streamed blocks are kept in pinned memory (`pin_ram`), which makes them copy to the GPU about 2.5 times faster than from
   ordinary memory. They are read when the model loads, which takes longer, and they cannot be swapped out.
+* A model that would stream in its own dtype is stored as fp8 instead, which is half the size and often fits on the GPU
+  entirely, and is multiplied by straight from fp8 with a kernel of its own (see [storage dtype](storage-dtype.md)). This costs
+  a little accuracy: on Qwen3-8B the perplexity did not change measurably, and greedy replies differ from bf16 in wording.
+  `--fp8` forces it, and `--no-fp8` keeps the weights as they are. A model that fits stays as it is. The header says
+  `fp8 weights` when it is on.
 * Without a terminal (input piped in, for example) the same choices are asked as plain prompts.
 
-How fast it is depends on how much of the model streams. Measured on an RTX 5070 Ti on PCIe 5.0 x16, Qwen3-8B in bf16 (16.4 GB,
-of which about 4 GB streamed) gave about 10 tokens per second, and Qwen2.5-3B, which fits on the GPU, 55 to 87.
+How fast it is depends on how much of the model streams. Measured on an RTX 5070 Ti on PCIe 5.0 x16, Qwen3-8B (16.4 GB in bf16)
+gave about 10 tokens per second in bf16, with about 4 GB streaming, and 39 to 47 tokens per second stored as fp8, all on the GPU
+(the chat's default for it). Qwen2.5-3B, which fits on the GPU, gave 55 to 87.
 
 A model that cannot be loaded, such as one with a quantization config (GPTQ, AWQ, bitsandbytes), or files that `transformers`
 would have to fuse or split (some mixture-of-experts checkpoints), stops with the message of the loader before the chat begins.

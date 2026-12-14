@@ -42,6 +42,14 @@ class Defaults:
     activation_margin_min_gb: float = 0.5       # ... but at least this many GiB
     vram_fill_warn_fraction: float = 0.9        # warn when the planned GPU use in above this share of the free VRAM
 
+    fused_expand: bool = False                  # expand stored fp8 weights to the compute dtype in one fused GPU kernel (torch.compile,
+                                                # needs CUDA, Triton and a C compiler) instead of three passes through float32: the
+                                                # same values, about 6 times less memory traffic. Falls back to two passes if it cannot compile
+
+    fused_matmul: bool = False                  # multiply by a stored fp8 nn.Linear weight straight from fp8, in one Triton kernel, when one
+                                                # token is decoded (no bf16 copy of the weight: about 1 byte of memory traffic per weight
+                                                # instead of 5). Needs CUDA, Triton and a C compiler; without them fp8 weights are expanded
+
     # RAM
     ram_in_memory: bool = False                 # read the tensors of streamed blocks into memory of their own while loading, not mapped from the file
     ram_read_threads: int = 1                   # threads that do that reading

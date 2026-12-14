@@ -26,6 +26,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf"))
     monkeypatch.setattr("trash_panda.cli.chat.require_libraries", lambda: None)       # the tests have no transformers
     monkeypatch.setattr("trash_panda.cli.chat.free_vram", lambda: None)               # and no GPU: nothing is said about fitting
+    monkeypatch.setattr("trash_panda.cli.chat.fit.free_vram", lambda: None)
     return tmp_path
 
 
@@ -346,6 +347,55 @@ def test_the_command_marks_the_models_with_the_free_vram(tmp_path, monkeypatch, 
     monkeypatch.setattr("trash_panda.cli.chat.free_vram", lambda: 100)
     result, out = chat("--models-dir", tmp_path, answers="q\n")
     assert "1) small" in out and "streams" in out                         # 10 bytes + 1 GB headroom does not fit in 100 bytes
+
+
+def test_a_model_streams_in_its_own_dtype_when_weights_cache_and_headroom_do_not_fit(tmp_path):
+    folder = make_model(tmp_path / "m", config=QWEN3_CONFIG, size=6_200_000_000 // 1000)       # 6.2 MB stands in for 6.2 GB
+    big = make_model(tmp_path / "big", config=QWEN3_CONFIG, size=10)
+    assert fit.streams_in_bf16(big, 1000, free=10 ** 12) is False
+    assert fit.streams_in_bf16(big, 1000, free=1000) is True                 # 1 GB of headroom alone does not fit in 1000 bytes
+    assert fit.streams_in_bf16(folder, 1000, free=10 ** 12) is False
+    assert fit.streams_in_bf16(tmp_path / "nothing", 1000, free=10 ** 12) is None      # no weights in it
+
+
+def test_nothing_is_said_without_a_gpu(tmp_path):
+    folder = make_model(tmp_path / "m", config=QWEN3_CONFIG, size=10)
+    assert fit.streams_in_bf16(folder, 1000) is None                          # the fixture of these tests has no free VRAM
+
+
+def chat_loading(monkeypatch, tmp_path, free, *args):
+    """Run `chat <model>` with a model of 10 bytes and `free` bytes of VRAM; returns the arguments that load_model was given."""
+    folder = make_model(tmp_path / "m", config=QWEN3_CONFIG, size=10)
+    asked = []
+
+    def fake_load(folder, max_context, max_vram=None, fp8=False):
+        asked.append(fp8)
+        raise OSError("stop here")
+
+    monkeypatch.setattr("trash_panda.cli.chat.fit.free_vram", lambda: free)
+    monkeypatch.setattr("trash_panda.cli.chat.load_model", fake_load)
+    monkeypatch.setattr("trash_panda.cli.chat.find_or_fetch", lambda source, confirm: folder)
+    result, out = chat(folder, *args)
+    assert "Could not load" in out
+    return asked
+
+
+def test_fp8_is_used_in_the_chat_only_when_the_model_would_stream(monkeypatch, tmp_path):
+    assert chat_loading(monkeypatch, tmp_path, 10 ** 12) == [False]           # fits: kept as it is
+    assert chat_loading(monkeypatch, tmp_path, 1000) == [True]                # does not fit: stored as fp8
+    assert chat_loading(monkeypatch, tmp_path, None) == [False]               # no GPU: nothing is said, nothing changes
+
+
+def test_the_flag_decides_when_it_is_given(monkeypatch, tmp_path):
+    assert chat_loading(monkeypatch, tmp_path, 10 ** 12, "--fp8") == [True]
+    assert chat_loading(monkeypatch, tmp_path, 1000, "--no-fp8") == [False]
+
+
+def test_the_header_says_when_the_weights_are_stored_as_fp8():
+    info = load.SimpleNamespace(name="m", dtype="bf16", context=4096, gpu="GPU", resident=9_400_000_000, streamed=0, storage="fp8")
+    assert "m  ·  bf16  ·  fp8 weights  ·  4096 context" in session.header(info).plain
+    plain = load.SimpleNamespace(name="m", dtype="bf16", context=4096, gpu="GPU", resident=1, streamed=0, storage=None)
+    assert "fp8" not in session.header(plain).plain
 
 
 # -- finding or fetching the model

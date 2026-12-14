@@ -24,35 +24,36 @@ planned. Nothing here is promised or scheduled.
 
 ## LLM support
 
-Measured on Qwen3-8B (bf16, 16.4 GB) on an RTX 5070 Ti with PCIe 5.0 x16, decoding with `generate()`: a token took 229 ms
-(4.4 tok/s), of which 221 ms was the copy of the 3.9 GB that streams, from pageable memory at about 17 GB/s. Pinned memory
-reaches about 47 GB/s on the same link, and `pin_ram` brought the token to 100 ms (10 tok/s). The matrix multiplications
-take about 21 ms of a token, so the items below are ways to move fewer bytes or to share each copy among more tokens.
+Measured on Qwen3-8B (16.4 GB in bf16) on an RTX 5070 Ti with PCIe 5.0 x16, decoding with `generate()`: a token took 229 ms
+(4.4 tok/s) with 4 GB streaming from pageable memory. `pin_ram` brought it to 100 ms (10 tok/s). Storing the weights as fp8 puts
+the whole model on the GPU (9.4 GB), and with `fused_expand` and `fused_matmul` a token takes 21 to 25 ms (39 to 47 tok/s in
+`trash-panda chat`; see [storage dtype](../guides/storage-dtype.md)). Reading the 8 GB of fp8 weights once takes about 9 ms at
+the speed of the card's memory, so a token is still two to three times that floor. The items below are what is left.
 
-* **A leaner expansion of fp8 weights.** With `storage_dtype="fp8"` the whole of Qwen3-8B fits on the GPU (9.4 GB), but a token
-  still took 201 ms, about 195 ms of it in the expansion to the compute dtype: `expand()` converts to float32, multiplies by
-  the scale and converts again, which moves about 130 GB per token. Converting straight to the compute dtype, or in one fused
-  kernel, would move 25 to 55 GB or less. An estimate of the result is 8 to 10 tok/s with everything resident, and more once
-  the fp8 weights that still stream are pinned.
+* **Where the rest of a token goes.** Nothing has been profiled since the multiplication stopped expanding its weights. What is
+  left of the roughly 25 ms is not measured: the output layer and the embeddings (about 1.2 GB each, still in bf16), the kernel
+  launches (2,234 per token in the bf16 profile) and the Python of the hooks that wrap each block, attention, and `generate()` itself. A profile of
+  this path comes first; CUDA graphs would help only if the launches turn out to be the cost, and the hooks that swap weights
+  make them hard.
 * **Speculative decoding.** A small draft model that stays resident proposes several tokens and the large model checks them in
-  one pass, so its weights are copied and expanded once for several tokens. `transformers` supports it through
-  `assistant_model=` when the two share a tokenizer. It helps with bf16 and fp8 alike, and the draft model has to be planned
-  in the same VRAM budget.
-* **How much accuracy fp8 storage costs.** `quantize_fp8` keeps one scale for a whole matrix, so one large weight makes the scale
-  coarse for the rest. All 64 tokens of one greedy run of Qwen3-8B matched bf16, which is not a measurement. Before fp8 is offered
-  in the chat, compare the perplexity and the agreement of greedy tokens with bf16 on some text, and try a scale for each row if
-  the loss is too large.
-* **No expansion at all.** A matrix multiplication on the fp8 weights themselves (`torch._scaled_mm` on GPUs with native fp8,
-  which also rounds the activations to fp8), or a kernel that expands inside the multiplication and keeps the accuracy of
-  weight-only fp8. Decoding would then be limited by reading the weights from GPU memory. A timing of one real weight matrix,
-  with its error against bf16, would show whether it is worth building.
+  one pass, so its weights are read once for several tokens. `transformers` supports it through `assistant_model=` when the two
+  share a tokenizer. It helps with bf16 and fp8 alike, and the draft model has to be planned in the same VRAM budget.
+* **The limits of the fp8 kernel.** It handles an `nn.Linear` with a `float8_e4m3fn` weight and one scale, for one row of input.
+  A prompt, several sequences, per-row scales, `float8_e5m2` weights and layers that are not an exact `nn.Linear` (a fused
+  `qkv`, a `Conv1D`) are expanded first. A matrix version of the kernel (`tl.dot`) would serve prompts and small batches.
+* **fp8 accuracy beyond one model.** The measurement is of Qwen3-8B on English text: the perplexity did not change measurably, and
+  greedy replies differ from bf16 in wording. Other model families, other kinds of text (code, other languages) and a scale for
+  each row instead of each matrix are untested.
+* **`fused_expand` and `fused_matmul` on by default for fp8,** once more models have been tried. They are off in the library today
+  and on in the chat, when it stores a model as fp8. Neither has been run on a diffusers pipeline.
+* **4-bit weights.** They would halve the bytes read again, with the same kind of kernel and a larger loss of accuracy.
 * **Pinned weights and the prefetcher.** With `lookahead` above 0 a streamed tensor is copied through a pinned buffer of the
   pool first. When `pin_ram` has already pinned the tensor, that first copy could be skipped. `pin_ram` is off by default,
   because it reads every streamed tensor while loading, and `trash-panda chat` turns it on; whether it should be the default
   depends on how long that read takes on slower disks.
 * **`trash-panda chat`.** A conversation history across messages (each message is answered on its own today), a switch for the
-  thinking mode of models that have one (it is off), a `--storage-dtype` option once the accuracy of fp8 is known, and a
-  quiet load (the library prints the line about the saved block order while a model loads).
+  thinking mode of models that have one (it is off), and a quiet load (the library prints the line about the saved block order
+  while a model loads).
 
 ## Compatibility
 

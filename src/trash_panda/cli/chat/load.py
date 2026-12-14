@@ -63,14 +63,17 @@ def find_or_fetch(source: Union[str, Path], confirm: Callable[[str], bool], size
     return Path(fetch(str(source)))
 
 
-def load_model(folder: Path, max_context: int, max_vram: Optional[str] = None):
-    """(model, tokenizer) for the model in `folder`: streamed through the GPU, with room kept for a cache of `max_context` tokens."""
+def load_model(folder: Path, max_context: int, max_vram: Optional[str] = None, fp8: bool = False):
+    """(model, tokenizer) for the model in `folder`: streamed through the GPU, with room kept for a cache of `max_context` tokens.
+    With `fp8` the weights are stored as fp8 (half the size of bf16, a small loss of accuracy) and expanded by one GPU kernel."""
     require_libraries()
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     from ...transformers import TrashPandaModel
 
     options = {"max_vram": max_vram} if max_vram else {}
+    if fp8:
+        options.update(storage_dtype="fp8", fused_expand=True, fused_matmul=True)
     tokenizer = AutoTokenizer.from_pretrained(str(folder))
     model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, folder, compute_dtype="bf16", max_context=max_context,
                                             pin_ram=True, **options)             # pinned: the streamed blocks copy about 2.5 times faster
@@ -80,6 +83,7 @@ def load_model(folder: Path, max_context: int, max_vram: Optional[str] = None):
 def describe(model, name: str, max_context: int) -> SimpleNamespace:
     """What the header of the chat shows: the model, dtype, context, GPU and where the weights are (bytes)."""
     from ...offload import Tier
+    from ...offload.formats import is_fp8
     from ...offload.hardware import detect_hardware
 
     plan = model.trash_panda.plan
@@ -88,4 +92,5 @@ def describe(model, name: str, max_context: int) -> SimpleNamespace:
     hardware = detect_hardware()
     return SimpleNamespace(name=name, dtype=str(plan.compute_dtype).replace("torch.", "").replace("bfloat16", "bf16"),
                            context=max_context, gpu=hardware.gpu_name if hardware.device == "cuda" else "CPU",
-                           resident=resident, streamed=streamed)
+                           resident=resident, streamed=streamed,
+                           storage="fp8" if plan.storage_dtype is not None and is_fp8(plan.storage_dtype) else None)

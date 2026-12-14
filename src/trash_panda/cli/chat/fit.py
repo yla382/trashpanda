@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional
 
-from .models import FoundModel
+from .models import FoundModel, weight_files
 
 HEADROOM = 1_000_000_000          # what the plan keeps free for activations by default (headroom_vram, 1.0 GB)
 
@@ -42,6 +42,18 @@ def cache_estimate(folder: Path, max_context: int) -> int:
         return kv_cache_bytes(config, max_context, dtype=torch.bfloat16)
     except Exception:
         return 0
+
+
+def streams_in_bf16(folder: Path, max_context: int, free: Optional[int] = None) -> Optional[bool]:
+    """Whether the model in `folder` would have blocks that stream if it were loaded as stored, by the estimate of mark_fit():
+    True when its weights, the cache for `max_context` tokens and the headroom do not fit in the free VRAM (`free`, default:
+    what is free now), False when they do, and None when that cannot be said (no CUDA GPU, or no weights in the folder)."""
+    free = free_vram() if free is None else free
+    size = sum(p.stat().st_size for p in weight_files(Path(folder)))
+    if free is None or not size:
+        return None
+    fits = mark_fit([FoundModel(Path(folder).name, Path(folder), size)], free, max_context)[0].fits
+    return None if fits is None else not fits
 
 
 def mark_fit(models: List[FoundModel], vram_free: Optional[int], max_context: int) -> List[FoundModel]:

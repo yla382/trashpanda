@@ -53,6 +53,7 @@ that exists is used as a folder; `hub=True` and `hub=False` force one or the oth
 | `max_context` | `None` | The longest sequence (prompt and new tokens) that `generate()` will run. The plan keeps room for its KV cache, and `generate()` refuses a longer call: see [below](#long-contexts-and-the-kv-cache) |
 | `max_batch` | `1` | The most sequences that `generate()` will run at once, for the room kept with `max_context` |
 | `pin_ram` | `None` | Keep the streamed blocks in pinned memory so they copy to the GPU faster: see [below](#faster-streaming-with-pinned-memory). `None` uses the setting, which is off |
+| `storage_dtype`, `fused_expand`, `fused_matmul` | `"auto"`, `None`, `None` | Store the weights as fp8 (half the size of bf16) and expand or multiply them quickly: see [storage dtype](storage-dtype.md). `storage_dtype` is an argument of `plan()` |
 | `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... | | The arguments of [`plan()`](../reference/planning.md#trash_panda.offload.planner.plan) |
 
 Every argument, the two phases and the errors are in the [reference](../reference/transformers.md).
