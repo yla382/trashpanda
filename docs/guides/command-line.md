@@ -180,7 +180,7 @@ The screen is drawn in color, with a banner above the list. After a model is cho
   will stream. It is an estimate from file sizes, and the plan made at load time is the real answer. With no CUDA GPU the note
   is left out.
 * **The folder** is the Hugging Face cache until you change it. Press `e` and type a folder (or `cache` for the Hugging Face
-  cache again); it is saved in `chat.json` in `TRASH_PANDA_HOME` and used the next time. `TRASH_PANDA_MODEL_DIR` overrides the
+  cache again); it is saved in `profile.json` in `TRASH_PANDA_HOME` and used the next time. `TRASH_PANDA_MODEL_DIR` overrides the
   saved folder, and `--models-dir` overrides both for one run.
 * **What is listed.** A model is a folder with a `config.json` and weights called `model*.safetensors`. The Hugging Face cache
   is read as it is stored (`models--owner--name/snapshots/...`), and a folder of model folders is read one or two levels deep.

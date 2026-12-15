@@ -2,7 +2,7 @@
 
     --models-dir PATH          for one run (highest)
     TRASH_PANDA_MODEL_DIR      from the environment
-    <TRASH_PANDA_HOME>/chat.json   saved by the `e` key of the picker
+    <TRASH_PANDA_HOME>/profile.json   the key model_dir, saved by the `e` key of the picker
     the Hugging Face cache     when nothing else is set
 
 It uses only the standard library, so it can be used without torch."""
@@ -17,7 +17,7 @@ from typing import Optional, Union
 from ... import paths
 
 ENV = "TRASH_PANDA_MODEL_DIR"
-FILE = "chat.json"
+FILE = "profile.json"
 KEY = "model_dir"
 
 
@@ -38,12 +38,24 @@ def settings_file() -> Path:
     return paths.cache_dir() / FILE
 
 
+def load_profile() -> dict:
+    """The whole profile, or {} when the file is missing, cannot be read or is not a JSON object."""
+    try:
+        data = json.loads(settings_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_profile(profile: dict) -> None:
+    path = settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(profile, indent=1), encoding="utf-8")
+
+
 def saved_model_dir() -> Optional[Path]:
     """The folder that was saved, or None when there is none or the file cannot be read."""
-    try:
-        value = json.loads(settings_file().read_text(encoding="utf-8")).get(KEY)
-    except (OSError, ValueError, AttributeError):
-        return None
+    value = load_profile().get(KEY)
     return Path(value).expanduser() if isinstance(value, str) and value.strip() else None
 
 
@@ -58,13 +70,14 @@ def model_dir(override: Union[None, str, Path] = None) -> Path:
 
 
 def save_model_dir(folder: Union[None, str, Path]) -> None:
-    """Keep `folder` as the default for the next runs; None puts the Hugging Face cache back."""
-    path = settings_file()
-    if folder is None:
-        path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({KEY: str(Path(folder).expanduser().absolute())}, indent=1), encoding="utf-8")
+    """Keep `folder` as the default for the next runs. None, or the Hugging Face cache itself, removes the key so the cache is
+    used; the other keys of the profile stay."""
+    profile = load_profile()
+    if folder is None or is_hf_cache(folder):
+        profile.pop(KEY, None)
+    else:
+        profile[KEY] = str(Path(folder).expanduser().absolute())
+    save_profile(profile)
 
 
 def is_hf_cache(folder: Union[str, Path]) -> bool:

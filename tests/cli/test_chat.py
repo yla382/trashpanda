@@ -79,10 +79,19 @@ def test_the_folder_comes_from_the_argument_then_the_environment_then_the_saved_
     assert settings.model_dir() == tmp_path / "saved"
 
 
-def test_saving_none_puts_the_cache_back_and_a_broken_file_is_ignored(tmp_path):
+def test_saving_none_or_the_cache_puts_the_cache_back_and_keeps_the_other_keys(tmp_path):
     settings.save_model_dir(tmp_path / "saved")
+    settings.save_profile({**settings.load_profile(), "other": 1})
     settings.save_model_dir(None)
-    assert not settings.settings_file().exists() and settings.model_dir() == tmp_path / "hf"
+    assert settings.load_profile() == {"other": 1} and settings.model_dir() == tmp_path / "hf"
+    settings.save_model_dir(tmp_path / "saved")
+    assert settings.load_profile() == {"other": 1, "model_dir": str(tmp_path / "saved")}
+    settings.save_model_dir(settings.hf_cache_dir())
+    assert settings.load_profile() == {"other": 1} and settings.model_dir() == tmp_path / "hf"
+
+
+def test_a_broken_profile_is_ignored(tmp_path):
+    settings.settings_file().parent.mkdir(parents=True, exist_ok=True)
     settings.settings_file().write_text("{ not json")
     assert settings.saved_model_dir() is None
     settings.settings_file().write_text(json.dumps({"model_dir": 3}))
@@ -245,10 +254,19 @@ def test_an_empty_folder_says_so_and_other_takes_what_is_typed(tmp_path, chosen)
 def test_other_with_a_folder_lists_the_models_in_it_for_this_run_only(tmp_path, chosen):
     make_model(tmp_path / "elsewhere" / "llama")
     make_model(tmp_path / "elsewhere" / "mistral")
-    result, out = chat(answers=f"o\n{tmp_path / 'elsewhere'}\n2\n")
+    result, out = chat(answers=f"o\n{tmp_path / 'elsewhere'}\nn\n2\n")
+    assert "as your default folder from now on?" in out
     assert f"Models in {tmp_path / 'elsewhere'} (this run only)" in out and "llama" in out
     assert chosen == [str(tmp_path / "elsewhere" / "mistral")]
     assert settings.saved_model_dir() is None                          # the default is not changed
+
+
+def test_other_with_a_folder_saves_it_as_the_default_when_the_answer_is_yes(tmp_path, chosen):
+    make_model(tmp_path / "elsewhere" / "llama")
+    settings.save_profile({"other": 1})
+    result, out = chat(answers=f"o\n{tmp_path / 'elsewhere'}\ny\n1\n")
+    assert "Saved." in out and f"Models in {tmp_path / 'elsewhere'} 1) llama" in out and "(this run only)" not in out
+    assert settings.model_dir() == tmp_path / "elsewhere" and settings.load_profile()["other"] == 1
 
 
 def test_other_with_a_folder_that_is_a_model_chooses_it_without_a_list(tmp_path, chosen):

@@ -42,7 +42,7 @@ def _ask_folder() -> None:
 def pick_model(models_dir: Optional[str] = None, max_context: int = 4096) -> Optional[str]:
     """Show the folder and its models until one is chosen. Returns the folder of the model, a Hub repo id typed under "Other", or
     None when the person quits. A folder typed under "Other" is listed in its place for the rest of the run; the saved default
-    does not change."""
+    changes only when the person answers yes to "Use ... as your default folder from now on?"."""
     while True:
         folder = settings.model_dir(models_dir)
         models = mark_fit(find_models(folder), free_vram(), max_context)
@@ -71,6 +71,11 @@ def pick_model(models_dir: Optional[str] = None, max_context: int = 4096) -> Opt
                 if is_text_model(path):            # the folder is a model itself
                     return str(path)
                 models_dir = str(path)             # list the models in it
+                if find_models(path) and path.absolute() != settings.model_dir().absolute() and typer.confirm(
+                        f"Use {settings.shorten(path)} as your default folder from now on?", default=False):
+                    settings.save_model_dir(path)
+                    models_dir = None              # it is the saved default now, not only for this run
+                    console.print("Saved. `e` changes it; typing cache there puts the Hugging Face cache back.", style=DIM, markup=False)
                 continue
             if is_repo_id(typed):
                 return typed

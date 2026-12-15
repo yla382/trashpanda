@@ -3,6 +3,18 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.2] - 2026-12-14
+### Added
+- `trash-panda chat`: when a folder with models is typed under "Other" in the list, it asks "Use <folder> as your default folder from now on?" (the default answer is no). Yes saves it as the model folder for the next runs; no keeps it for this run only, as before. It is not asked for a folder that is itself a model, a folder without models, the folder that is already the default, or a Hub repo id.
+- `load_profile()` and `save_profile()` in `trash_panda.cli.chat.settings`: the whole settings file as a dictionary, so more settings can be kept in it later.
+
+### Changed
+- The file with the saved chat settings is now `profile.json` in `TRASH_PANDA_HOME` (`~/.cache/trash_panda/` by default), no longer `chat.json`. The model folder is its key `model_dir`; other keys in the file are kept when it is saved.
+- Putting the Hugging Face cache back (`cache` at the `e` key, or typing the cache folder) removes the key `model_dir` instead of deleting the file, so the cache is used again and the other keys stay.
+
+### Notes
+- A folder saved in `chat.json` by 0.4.0 or 0.4.1 is not read any more; choose it again once (`e`, or yes at the new question).
+
 ## [0.4.1] - 2026-12-13
 ### Added
 - Setting `fused_expand` (`TRASH_PANDA_FUSED_EXPAND`, off by default) and the argument `fused_expand` of `install_offload()`, `offload_blocks()`, `TrashPandaModel.load()` and `TrashPandaModel.from_pretrained()`: scaled fp8 weights are expanded to the compute dtype in one kernel made by `torch.compile`, not in three passes through float32. The values are exactly those of the plain expansion. `expand()` takes `fused=` and `formats.expand_fp8_fused()` does the work. Where it cannot be compiled (no CUDA, Triton or C compiler, or a compile that fails) it warns once and converts straight to the compute dtype and multiplies in place, two passes with a relative difference under 1% (the rounding of the compute dtype). The kernel is compiled once for each weight shape, and Triton's notice about the default of FP fusion is not shown while it compiles
