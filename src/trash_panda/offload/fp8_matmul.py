@@ -6,8 +6,10 @@ whole multiplication. With `fused_matmul`, the weight of an `nn.Linear` that is 
 layer's forward is replaced for the time the block runs by one that reads the fp8 weight, converts it in registers and
 multiplies it by the input in a single Triton kernel (fp8_kernel.py): 1 byte of memory traffic per weight instead of about 5.
 
-* Only a layer that gets one row of input (a token being decoded) uses the kernel. Anything else (a prompt, several
-  sequences) expands the weight, as before, and multiplies with F.linear.
+* Only a layer that gets a few rows of input (one token of each of up to 16 sequences being decoded) uses the kernel: one
+  row by a kernel for a vector, 2 to 16 rows (bfloat16 or float16 input) by a kernel that multiplies them with the tensor cores and
+  reads the weight once.
+  Anything else (a prompt, more sequences) expands the weight, as before, and multiplies with F.linear.
 * Only `nn.Linear` itself, with a float8_e4m3fn weight and one scale for the whole weight, is handled. Other weights go the
   usual way.
 * The kernel needs CUDA, Triton and a C compiler. Where it cannot be had, or when it fails the first time it is used, one
@@ -27,8 +29,11 @@ import torch.nn.functional as F
 
 from .formats import expand
 
-_state = {"usable": None, "warned": False, "launched": False}      # usable: None = not asked yet
+_ROWS_DTYPES = (torch.bfloat16, torch.float16)
+MAX_ROWS = 16                                   # the most rows of input the kernel takes at once (sequences decoded together)
+_state = {"usable": None, "warned": False, "launched": False, "launched_rows": False}      # usable: None = not asked yet
 _kernel = None                                  # the gemv function of fp8_kernel, once it has been imported
+_kernel_rows = None                             # likewise gemm_rows
 
 
 def available() -> bool:
@@ -47,14 +52,25 @@ def _gemv():
     return _kernel
 
 
+def _rows():
+    global _kernel_rows
+    if _kernel_rows is None:
+        from .fp8_kernel import gemm_rows
+        _kernel_rows = gemm_rows
+    return _kernel_rows
+
+
 def _launch(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-    """Run the kernel. The first launch compiles it, and Triton warns there about a default that it will change: not said here."""
-    if _state["launched"]:
-        return _gemv()(x, weight, scale, dtype)
+    """Run the kernel on `x` ([K] for one row, [M, K] for several). The first launch of each kernel compiles it, and Triton warns
+    there about a default that it will change: not said here."""
+    run = _gemv() if x.dim() == 1 else _rows()
+    key = "launched" if x.dim() == 1 else "launched_rows"
+    if _state[key]:
+        return run(x, weight, scale, dtype)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=".*TRITON_DEFAULT_FP_FUSION.*")
-        y = _gemv()(x, weight, scale, dtype)
-    _state["launched"] = True
+        y = run(x, weight, scale, dtype)
+    _state[key] = True
     return y
 
 
@@ -81,9 +97,12 @@ def patch(owner: nn.Linear, weight: torch.Tensor, scale: torch.Tensor, dtype: to
     scale = scale.to(device=weight.device, dtype=torch.float32).reshape(1)
 
     def forward(x: torch.Tensor) -> torch.Tensor:
-        if x.numel() == x.shape[-1] and x.dtype == dtype and _state["usable"]:
+        rows = x.numel() // x.shape[-1] if x.shape[-1] else 0
+        takes = rows == 1 or (1 < rows <= MAX_ROWS and dtype in _ROWS_DTYPES)       # the kernel for rows is for 16-bit input
+        if takes and x.dtype == dtype and _state["usable"]:
             try:
-                y = _launch(x.reshape(-1), weight, scale, dtype).reshape(*x.shape[:-1], weight.shape[0])
+                y = _launch(x.reshape(-1) if rows == 1 else x.reshape(rows, -1), weight, scale, dtype)
+                y = y.reshape(*x.shape[:-1], weight.shape[0])
             except Exception as err:                        # noqa: BLE001  the kernel could not be built or started
                 _give_up(f"{type(err).__name__}: {str(err).splitlines()[0][:100] if str(err) else ''}")
             else:

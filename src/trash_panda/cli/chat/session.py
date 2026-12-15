@@ -11,11 +11,12 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from rich.console import Console, Group
+from rich.console import Console, ConsoleOptions, Group, RenderResult
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.box import ROUNDED
 from rich.padding import Padding
+from rich.segment import Segment
 from rich.panel import Panel
 from rich.text import Text
 
@@ -26,11 +27,31 @@ HELP = "Type a message and press enter. /exit leaves, /help shows this. Ctrl-C s
 EXIT = ("/exit", "/quit", "/bye")
 
 
+class Tail:
+    """Shows `inner`, or only its last lines when it is taller than the terminal.
+
+    A live area that is taller than the window cannot be repainted: the lines that have scrolled off cannot be reached, so each
+    refresh prints the top of the reply again. While a reply streams, this shows the part that fits; the whole reply is printed
+    once when it is finished."""
+
+    def __init__(self, inner, spare: int = 1):
+        self.inner, self.spare = inner, spare
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        room = max(3, console.size.height - self.spare)
+        lines = console.render_lines(self.inner, options.update(height=None), pad=False)
+        for number, line in enumerate(lines[-room:]):
+            if number:
+                yield Segment.line()
+            yield from line
+
+
 @dataclass(frozen=True)
 class Reply:
     tokens: int
     seconds: float
     stopped: bool = False
+    parts: int = 0                                                # the sections that were written in parallel (0: one piece)
 
 
 def build_prompt(tokenizer, text: str):
@@ -50,7 +71,8 @@ def token_budget(prompt_tokens: int, max_context: int, max_new_tokens: int) -> i
 def stats_line(reply: Reply) -> str:
     rate = f" · {reply.tokens / reply.seconds:.1f} tok/s" if reply.seconds > 0 and reply.tokens > 1 else ""
     seconds = f"{reply.seconds:.1f}" if reply.seconds < 10 else f"{reply.seconds:.0f}"
-    return f"{reply.tokens} tokens{rate} · {seconds} s" + (" · stopped" if reply.stopped else "")
+    parts = f" · {reply.parts} parts in parallel" if reply.parts else ""
+    return f"{reply.tokens} tokens{rate} · {seconds} s{parts}" + (" · stopped" if reply.stopped else "")
 
 
 def header(info) -> Text:
@@ -103,19 +125,19 @@ def stream_reply(model, tokenizer, text: str, max_context: int, max_new_tokens: 
     shown, started = "", time.perf_counter()
     worker.start()
     interrupted = False
-    with Live(console=console, refresh_per_second=8, vertical_overflow="visible") as live:
+    with Live(console=console, refresh_per_second=8, vertical_overflow="visible", transient=True) as live:
         while True:
             try:
                 for chunk in streamer:
                     shown += chunk
-                    live.update(Padding(Markdown(shown), (0, 0, 0, 3)))
+                    live.update(Tail(Padding(Markdown(shown), (0, 0, 0, 3))))
                 break
             except KeyboardInterrupt:                             # stop the reply, then drain what is still coming
                 interrupted = True
                 stop.set()
     worker.join()
-    if not console.is_terminal:                                   # a terminal ends the live area with a newline, a pipe does not
-        console.print()
+    if shown:
+        console.print(Padding(Markdown(shown), (0, 0, 0, 3)))     # the whole reply, once, in place of the live area
     if failed:
         raise failed[0]
     new = made[0].shape[1] - prompt_tokens if made else 0

@@ -63,9 +63,10 @@ def find_or_fetch(source: Union[str, Path], confirm: Callable[[str], bool], size
     return Path(fetch(str(source)))
 
 
-def load_model(folder: Path, max_context: int, max_vram: Optional[str] = None, fp8: bool = False):
+def load_model(folder: Path, max_context: int, max_vram: Optional[str] = None, fp8: bool = False, max_batch: int = 1):
     """(model, tokenizer) for the model in `folder`: streamed through the GPU, with room kept for a cache of `max_context` tokens.
-    With `fp8` the weights are stored as fp8 (half the size of bf16, a small loss of accuracy) and expanded by one GPU kernel."""
+    With `fp8` the weights are stored as fp8 (half the size of bf16, a small loss of accuracy) and expanded by one GPU kernel.
+    `max_batch` is the most sequences that generate() will run together: the room for their caches is kept free."""
     require_libraries()
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -76,7 +77,7 @@ def load_model(folder: Path, max_context: int, max_vram: Optional[str] = None, f
         options.update(storage_dtype="fp8", fused_expand=True, fused_matmul=True)
     tokenizer = AutoTokenizer.from_pretrained(str(folder))
     model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, folder, compute_dtype="bf16", max_context=max_context,
-                                            pin_ram=True, **options)             # pinned: the streamed blocks copy about 2.5 times faster
+                                            max_batch=max_batch, pin_ram=True, **options)             # pinned: the streamed blocks copy about 2.5 times faster
     return model, tokenizer
 
 

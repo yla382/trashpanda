@@ -26,20 +26,34 @@ def reset(monkeypatch):
     monkeypatch.setitem(fp8_matmul._state, "usable", None)
     monkeypatch.setitem(fp8_matmul._state, "warned", False)
     monkeypatch.setitem(fp8_matmul._state, "launched", False)
+    monkeypatch.setitem(fp8_matmul._state, "launched_rows", False)
     monkeypatch.setattr(fp8_matmul, "_kernel", None)
+    monkeypatch.setattr(fp8_matmul, "_kernel_rows", None)
 
 
 @pytest.fixture
 def fake_kernel(monkeypatch):
-    """A usable kernel that is plain PyTorch, and a list of the weights it was called with."""
-    calls = []
+    """Usable kernels that are plain PyTorch: a list of the weights the one-row kernel was called with, and in its attribute
+    `rows` a list of (weight shape, number of rows) for the kernel that takes several rows."""
+    class Calls(list):
+        rows = None
+
+    calls = Calls()
+    calls.rows = []
 
     def gemv(x, w, scale, dtype):
+        assert x.dim() == 1
         calls.append(tuple(w.shape))
+        return (x.float() @ (w.float() * scale.float()).t()).to(dtype)
+
+    def gemm_rows(x, w, scale, dtype):
+        assert x.dim() == 2
+        calls.rows.append((tuple(w.shape), x.shape[0]))
         return (x.float() @ (w.float() * scale.float()).t()).to(dtype)
 
     monkeypatch.setitem(fp8_matmul._state, "usable", True)
     monkeypatch.setattr(fp8_matmul, "_kernel", gemv)
+    monkeypatch.setattr(fp8_matmul, "_kernel_rows", gemm_rows)
     return calls
 
 
@@ -76,11 +90,31 @@ def test_without_the_flag_the_kernel_is_not_used(tmp_path, fake_kernel):
     handle.remove()
 
 
-def test_more_than_one_row_expands_the_weight_as_before(tmp_path, fake_kernel):
-    ref, model, handle = loaded(tmp_path, fused_matmul=True)
-    x = torch.randn(3, 16)                                                     # a prompt, not a token
+def test_a_few_rows_of_float32_input_expand_the_weight_as_before(tmp_path, fake_kernel):
+    ref, model, handle = loaded(tmp_path, fused_matmul=True)                   # the model of these tests computes in float32
+    x = torch.randn(3, 16)                                                     # three sequences, one token each
     assert torch.allclose(model(x), ref(x), atol=1e-5)
-    assert fake_kernel == []
+    assert fake_kernel == [] and fake_kernel.rows == []                        # the kernel for rows is for 16-bit input only
+    handle.remove()
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_a_few_rows_of_16_bit_input_go_through_the_kernel_for_several_rows(fake_kernel, dtype):
+    layer = nn.Linear(16, 8, bias=False)
+    q, scale = quantize_fp8(layer.weight.data)
+    fp8_matmul.patch(layer, q, scale, dtype, fused_expand=False)
+    x = torch.randn(3, 16).to(dtype)
+    got = layer(x)
+    assert got.shape == (3, 8) and fake_kernel == [] and fake_kernel.rows == [((8, 16), 3)]
+    assert layer(torch.randn(fp8_matmul.MAX_ROWS + 1, 16).to(dtype)).shape == (fp8_matmul.MAX_ROWS + 1, 8)
+    assert fake_kernel.rows == [((8, 16), 3)]                                  # more rows than the kernel takes: expanded
+
+
+def test_more_rows_than_the_kernel_takes_expand_the_weight_as_before(tmp_path, fake_kernel):
+    ref, model, handle = loaded(tmp_path, fused_matmul=True)
+    x = torch.randn(fp8_matmul.MAX_ROWS + 1, 16)                               # a prompt, not tokens
+    assert torch.allclose(model(x), ref(x), atol=1e-5)
+    assert fake_kernel == [] and fake_kernel.rows == []
     handle.remove()
 
 
@@ -140,7 +174,8 @@ def test_the_bias_is_added_to_the_product(fake_kernel, monkeypatch):
     x = torch.randn(1, 16)
     expected = F.linear(x, expand(q, scale, torch.float32, "cpu"), layer.bias)
     assert torch.allclose(layer(x), expected, atol=1e-5) and fake_kernel == [(8, 16)]
-    assert layer(torch.randn(2, 5, 16)).shape == (2, 5, 8)                    # other shapes still work (expanded, not the kernel)
+    assert layer(torch.randn(2, 5, 16)).shape == (2, 5, 8)                    # other shapes still work (expanded: float32 input)
+    assert layer(torch.randn(4, 9, 16)).shape == (4, 9, 8)
     fp8_matmul.unpatch(layer)
     assert "forward" not in layer.__dict__
 
@@ -150,7 +185,8 @@ def test_a_token_of_a_batch_keeps_its_shape(fake_kernel):
     q, scale = quantize_fp8(layer.weight.data)
     fp8_matmul.patch(layer, q, scale, torch.float32, fused_expand=False)
     assert layer(torch.randn(1, 1, 16)).shape == (1, 1, 8) and layer(torch.randn(16)).shape == (8,)
-    assert layer(torch.randn(1, 3, 16)).shape == (1, 3, 8) and fake_kernel == [(8, 16)] * 2             # three rows: expanded, not the kernel
+    assert layer(torch.randn(1, 3, 16)).shape == (1, 3, 8) and fake_kernel == [(8, 16)] * 2
+    assert fake_kernel.rows == []                                                                       # three rows of float32: expanded
 
 
 def test_which_weights_are_handled(monkeypatch):
@@ -199,4 +235,38 @@ def test_the_real_kernel_runs_a_patched_layer_and_agrees_with_the_expanded_path(
     fused = layer(x).float()
     expanded = F.linear(x, expand(q, scale, torch.bfloat16, "cuda"), layer.bias).float()
     assert fp8_matmul._state["usable"] is True                                 # the kernel ran: this was not the fallback
+    assert ((fused - expanded).abs() / expanded.abs().max()).max() < 1e-2
+
+
+@needs_cuda
+@pytest.mark.filterwarnings("ignore:TRITON_DEFAULT_FP_FUSION")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("rows", [1, 2, 3, 8, 16])
+@pytest.mark.parametrize("shape", [(64, 128), (1001, 4096), (4096, 1000), (1024, 12288)])
+def test_the_real_kernel_for_several_rows_matches_a_float32_product(shape, rows, dtype):
+    from trash_panda.offload.fp8_kernel import gemm_rows
+
+    torch.manual_seed(0)
+    n, k = shape
+    q, scale = quantize_fp8(torch.randn(n, k, device="cuda") * 0.02)
+    scale = scale.float().reshape(1).cuda()
+    x = torch.randn(rows, k, device="cuda", dtype=dtype)
+    got = gemm_rows(x, q, scale, dtype).float()
+    ref = x.float() @ (q.float() * scale).t()
+    assert got.shape == (rows, n)
+    assert ((got - ref).abs() / ref.abs().max()).max() < 1e-2
+
+
+@needs_cuda
+def test_the_real_kernel_runs_a_patched_layer_on_a_batch_of_tokens_like_the_expanded_path():
+    torch.manual_seed(2)
+    layer = nn.Linear(4096, 1024, bias=True).cuda().to(torch.bfloat16)
+    q, scale = quantize_fp8(layer.weight.data.float())
+    fp8_matmul._state["usable"] = None
+    assert fp8_matmul.available()
+    fp8_matmul.patch(layer, q, scale, torch.bfloat16, fused_expand=False)
+    x = torch.randn(5, 1, 4096, device="cuda", dtype=torch.bfloat16)            # five sequences, one token each
+    fused = layer(x).float()
+    expanded = F.linear(x, expand(q, scale, torch.bfloat16, "cuda"), layer.bias).float()
+    assert fused.shape == (5, 1, 1024) and fp8_matmul._state["usable"] is True
     assert ((fused - expanded).abs() / expanded.abs().max()).max() < 1e-2

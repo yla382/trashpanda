@@ -386,7 +386,7 @@ def chat_loading(monkeypatch, tmp_path, free, *args):
     folder = make_model(tmp_path / "m", config=QWEN3_CONFIG, size=10)
     asked = []
 
-    def fake_load(folder, max_context, max_vram=None, fp8=False):
+    def fake_load(folder, max_context, max_vram=None, fp8=False, max_batch=1):
         asked.append(fp8)
         raise OSError("stop here")
 
@@ -618,3 +618,38 @@ def test_the_loop_ends_on_exit_commands_and_on_the_end_of_the_input():
 def test_help_prints_the_help_and_a_message_that_was_too_long_prints_no_stats():
     asked, out = run_loop(["/help", "long"], [None])
     assert "Ctrl-C stops a reply" in out and asked == ["long"] and "tokens" not in out
+
+
+# -- a reply taller than the terminal
+
+def test_a_tall_reply_shows_only_its_last_lines_while_it_streams_and_a_short_one_all_of_them():
+    import io
+    from rich.console import Console
+    from rich.text import Text
+
+    console = Console(file=io.StringIO(), width=40, height=10, force_terminal=False)
+    console.print(session.Tail(Text("\n".join(f"line {i}" for i in range(30)))))
+    shown = console.file.getvalue()
+    assert "line 29" in shown and "line 21" in shown and "line 20" not in shown and shown.count("line") == 9
+    console = Console(file=io.StringIO(), width=40, height=10, force_terminal=False)
+    console.print(session.Tail(Text("a\nb\nc")))
+    assert console.file.getvalue().split() == ["a", "b", "c"]
+
+
+def test_the_live_area_leaves_the_whole_reply_once_when_it_ends():
+    import io
+    from rich.console import Console
+    from rich.live import Live
+    from rich.markdown import Markdown
+    from rich.padding import Padding
+
+    console = Console(file=io.StringIO(), width=60, height=10, force_terminal=False)
+    text = ""
+    with Live(console=console, refresh_per_second=8, vertical_overflow="visible", transient=True) as live:
+        for i in range(30):
+            text += f"line {i}\n\n"
+            live.update(session.Tail(Padding(Markdown(text), (0, 0, 0, 3))))
+    console.print(Padding(Markdown(text), (0, 0, 0, 3)))
+    out = console.file.getvalue()
+    assert all(out.count(f"line {i}\n") == 1 or out.count(f"line {i} ") <= 1 for i in range(30))
+    assert out.count("line 0") == 1 and out.count("line 29") == 1
