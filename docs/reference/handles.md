@@ -20,7 +20,7 @@ Installs the hooks for every block in the plan of a loaded model. Returns an [`O
 | `order_file_destination` | `None` | the folder of the order file |
 | `pool` | `None` | a pinned pool that outlives the handle |
 | `fused_expand` | `None` | expand scaled fp8 weights in one GPU kernel (default: the `fused_expand` setting) |
-| `fused_matmul` | `None` | multiply by the fp8 weight of an `nn.Linear` without expanding it, when one token is decoded (default: the `fused_matmul` setting) |
+| `fused_matmul` | `None` | multiply by the fp8 weight of an `nn.Linear` without expanding it, when one token (or one token of each of up to 16 sequences) is decoded (default: the `fused_matmul` setting) |
 
 ```python
 stream_load(model, path, plan=p)

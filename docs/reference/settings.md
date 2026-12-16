@@ -39,7 +39,7 @@ Two options are arguments of `stage()`, not settings: `overlap=True`, and `order
 | `activation_margin_min_gb` | `0.5` | ... but at least this many GiB |
 | `vram_fill_warn_fraction` | `0.9` | warn when the planned GPU use is above this share of the VRAM the plan was made for |
 | `fused_expand` | `false` | expand stored fp8 weights to the compute dtype in one GPU kernel (`torch.compile`), with the same values as the plain expansion and about 6 times less memory traffic. Needs CUDA, Triton and a C compiler; without them a two-pass expansion is used, with one warning. See [storage dtype](../guides/storage-dtype.md) |
-| `fused_matmul` | `false` | multiply by the fp8 weight of an `nn.Linear` straight from fp8, in one Triton kernel, when one token is decoded: no copy of the weight in the compute dtype is made, so about 1 byte of memory traffic per weight instead of 5. Needs CUDA, Triton and a C compiler; without them the weight is expanded first. `trash-panda chat` turns it on with fp8 |
+| `fused_matmul` | `false` | multiply by the fp8 weight of an `nn.Linear` straight from fp8, in one Triton kernel, when one token (or one token of each of up to 16 sequences) is decoded: no copy of the weight in the compute dtype is made, so about 1 byte of memory traffic per weight instead of 5. Needs CUDA, Triton and a C compiler; without them the weight is expanded first. `trash-panda chat` turns it on with fp8 |
 
 ## RAM
 

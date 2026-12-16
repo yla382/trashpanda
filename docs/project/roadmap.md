@@ -38,9 +38,10 @@ the speed of the card's memory, so a token is still two to three times that floo
 * **Speculative decoding.** A small draft model that stays resident proposes several tokens and the large model checks them in
   one pass, so its weights are read once for several tokens. `transformers` supports it through `assistant_model=` when the two
   share a tokenizer. It helps with bf16 and fp8 alike, and the draft model has to be planned in the same VRAM budget.
-* **The limits of the fp8 kernel.** It handles an `nn.Linear` with a `float8_e4m3fn` weight and one scale, for one row of input.
-  A prompt, several sequences, per-row scales, `float8_e5m2` weights and layers that are not an exact `nn.Linear` (a fused
-  `qkv`, a `Conv1D`) are expanded first. A matrix version of the kernel (`tl.dot`) would serve prompts and small batches.
+* **The limits of the fp8 kernel.** It handles an `nn.Linear` with a `float8_e4m3fn` weight and one scale, for one to 16 rows of
+  input (the rows kernel needs a bfloat16 or float16 compute dtype). A prompt, more than 16 rows, per-row scales, `float8_e5m2`
+  weights and layers that are not an exact `nn.Linear` (a fused `qkv`, a `Conv1D`) are expanded first. A larger version of the
+  rows kernel would serve prompts and bigger batches.
 * **fp8 accuracy beyond one model.** The measurement is of Qwen3-8B on English text: the perplexity did not change measurably, and
   greedy replies differ from bf16 in wording. Other model families, other kinds of text (code, other languages) and a scale for
   each row instead of each matrix are untested.

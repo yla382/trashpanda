@@ -20,6 +20,7 @@ Chat with a language model in the terminal. Without `MODEL` it shows the models 
 | `--max-context INTEGER` | `4096` | the longest message and reply together, in tokens. The VRAM for its KV cache is kept free of weights |
 | `--max-new-tokens INTEGER` | `512` | the longest reply, in tokens |
 | `--max-vram TEXT` | the free VRAM | VRAM the model may use, such as `"6GB"` |
+| `--branches INTEGER` | `0` | experimental: write an answer that splits into parts as up to this many sections at the same time (2 to 8; 0 or 1 is off). `--max-context` is divided between them. Start a message with `/seq` to answer it as one piece. See [parallel parts](../guides/command-line.md#parallel-parts-experimental) |
 | `--fp8` / `--no-fp8` | automatic | store the weights as fp8, with the `fused_expand` and `fused_matmul` kernels (half the size, a little less accurate, much faster when the model would stream). Automatic means only when the model would not fit on the GPU in its own dtype |
 
 The model is loaded with `TrashPandaModel.from_pretrained()` in bf16, with `max_context` and `pin_ram=True`, and with

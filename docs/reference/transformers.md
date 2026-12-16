@@ -27,7 +27,7 @@ attribute (see [below](#the-model-after-loading)). It calls [`prepare()`](#prepa
 | `max_batch` | `1` | the most sequences (beams and returned sequences count) that `generate()` will run, for the room kept with `max_context` |
 | `pin_ram` | `None` | keep the streamed blocks in page-locked (pinned) memory, so they copy to the GPU about 2.5 times faster (see [`stream_load()`](loading.md)). `None` uses the `pin_ram` setting, which is off |
 | `fused_expand` | `None` | expand scaled fp8 weights (`storage_dtype="fp8"`) in one GPU kernel, with the same values. `None` uses the `fused_expand` setting, which is off. See [storage dtype](../guides/storage-dtype.md) |
-| `fused_matmul` | `None` | multiply by the fp8 weight of an `nn.Linear` straight from fp8 when one token is decoded. `None` uses the `fused_matmul` setting, which is off |
+| `fused_matmul` | `None` | multiply by the fp8 weight of an `nn.Linear` straight from fp8 when one token (or one token of each of up to 16 sequences) is decoded. `None` uses the `fused_matmul` setting, which is off |
 | `hub` | `None` | `None` decides from `source`; `True` means a repo id even if a folder of that name exists; `False` means a folder only |
 | `revision`, `token`, `cache_dir`, `local_files_only` | | for the Hub, as for the [diffusers pipeline](diffusers.md) |
 | `**plan_options` | | the arguments of [`plan()`](planning.md#trash_panda.offload.planner.plan): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... |

@@ -41,7 +41,9 @@ multiplies by the scale and converts again, three passes over memory. Two settin
 * `fused_matmul` (`TRASH_PANDA_FUSED_MATMUL`) does not expand at all when one token is decoded. The weight of an `nn.Linear` stays
   fp8, and one Triton kernel reads it, converts it in registers and multiplies it by the input, so each weight costs 1 byte of
   memory traffic instead of about 5. The block weights of one token took 9.4 ms instead of 38.0 ms, and the product is slightly
-  closer to the float32 one, since the weight is never rounded to bf16 on the way.
+  closer to the float32 one, since the weight is never rounded to bf16 on the way. With 2 to 16 rows of input (one token of each of
+  up to 16 sequences decoded together) a second kernel multiplies them with the tensor cores and reads the weight once, so the
+  step costs about as much memory traffic as one token. The chat's experimental `--branches` uses it.
 
 ```python
 model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "Qwen/Qwen3-8B",
@@ -64,7 +66,8 @@ Good to know:
   passes over memory). The first use compiles the kernels; with empty compile caches the fused expansion alone added about a
   second to the first reply on the test machine.
 * `fused_matmul` handles an `nn.Linear` with a `float8_e4m3fn` weight and one scale for the whole weight, and only when it is given
-  one row of input, which is a token being decoded. A prompt, several sequences, other kinds of layer, per-row scales and
+  one to 16 rows of input, which is a token of each of up to 16 sequences being decoded (the rows kernel needs a bfloat16 or float16
+  compute dtype; with float32 the weight is expanded). A prompt, more than 16 rows, other kinds of layer, per-row scales and
   `float8_e5m2` weights are expanded first and multiplied as before.
 * `trash-panda chat` stores a model as fp8 and turns both settings on by itself when the model would stream in its own dtype
   (`--fp8` and `--no-fp8` decide); see the [command line guide](command-line.md#trash-panda-chat).

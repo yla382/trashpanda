@@ -41,7 +41,7 @@ In bash, use `export TRASH_PANDA_PROFILE=1` and `unset TRASH_PANDA_PROFILE`.
 | `TRASH_PANDA_ACTIVATION_MARGIN_MIN_GB` | `0.5` | The smallest safety margin added to a measured activation size, in GiB |
 | `TRASH_PANDA_VRAM_FILL_WARN_FRACTION` | `0.9` | Warn when the planned GPU use is above this share of the free VRAM |
 | `TRASH_PANDA_FUSED_EXPAND` | `0` | Expand scaled fp8 weights in one fused GPU kernel instead of three passes through float32. The values are the same. On Qwen3-8B the expansion of one token's weights took 30 ms against 178 ms |
-| `TRASH_PANDA_FUSED_MATMUL` | `0` | Multiply by the fp8 weight of an `nn.Linear` straight from fp8 in one Triton kernel when one token is decoded. On Qwen3-8B the block weights of one token took 9.4 ms against 38.0 ms with an expansion first |
+| `TRASH_PANDA_FUSED_MATMUL` | `0` | Multiply by the fp8 weight of an `nn.Linear` straight from fp8 in one Triton kernel when one token (or one token of each of up to 16 sequences) is decoded. On Qwen3-8B the block weights of one token took 9.4 ms against 38.0 ms with an expansion first |
 | `TRASH_PANDA_FIND_BLOCKS_MIN_FRACTION` | `0.01` | A group of layers must hold at least this share of the model's bytes to count as the blocks |
 | `TRASH_PANDA_FIND_BLOCKS_MIN_BLOCKS` | `2` | The least number of blocks a group of layers must have to count as the blocks |
 

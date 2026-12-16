@@ -3,6 +3,23 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.3] - 2026-12-15
+### Added
+- `trash-panda chat --branches N` (experimental, off by default; N is 2 to 8, 0 or 1 is off): an answer that splits into parts is written as up to N sections at the same time. The model is first asked for a short outline (a numbered list of parts, or `NO_OUTLINE`), then every point is written as a section of its own, all in one batch, and the sections are shown in order with a dim line for the ones that are still being written. A message of fewer than 4 words, one that the model gives no outline (a greeting, small talk, code, a story, a calculation, a short fact), and one that leaves too little context for the sections are answered as one piece, as without the option. `/seq <message>` answers one message as one piece. The context is shared: `--max-context` is divided by N (each part gets `max_context // N` and the total is rounded down to a multiple of N; the command stops with a message when a part would get fewer than 128 tokens), and `max_batch=N` is passed to the model so the cache for N sequences is kept free. Ctrl-C stops every part and shows what came so far. The stats line adds `N parts in parallel`. New module `trash_panda.cli.chat.branches` (`plan_message()`, `parse_outline()`, `section_message()`, `BranchStreamer`, `view()`, `stream_branches()`), `Reply.parts`, and the argument `max_batch` of `load_model()`
+- `fused_matmul` for several rows: `trash_panda.offload.fp8_kernel.gemm_rows()`, a Triton kernel that multiplies 2 to 16 rows of input by an fp8 weight with the tensor cores, reading the weight once (`fp8_matmul.MAX_ROWS = 16`). It is what lets a step of up to 16 sequences cost about as much memory traffic as one token
+- `trash_panda.cli.chat.session.Tail`: shows a renderable, or only its last lines when it is taller than the terminal
+- Tests: `tests/cli/test_branches.py` (the outline and its parsing, the messages, the streamer, the view, the command's wiring and the sections with a fake model), the rows kernel and the routing in `tests/offload/test_fp8_matmul.py` (on the CPU with a stand-in kernel, and on a GPU against a float32 product and through a patched layer), and the `Tail` and live-view tests in `tests/cli/test_chat.py`
+- Docs: the command line guide (a section on parallel parts, marked experimental) and reference (`--branches`), and the `fused_matmul` rows in the storage dtype guide, the settings, the transformers and hooks references and the roadmap
+
+### Changed
+- `fused_matmul` took only one row of input before. Now the layer's forward sends one row to the vector kernel as before, 2 to 16 rows to the new kernel when the compute dtype is bfloat16 or float16, and anything else (a prompt, more than 16 rows, a float32 compute dtype) to the expansion and `F.linear`. A run that decodes one sequence is unchanged
+- `trash-panda chat` shows a streaming reply in a live area that is cropped to the last lines that fit in the terminal, and prints the whole reply once when it is finished. Before, a reply taller than the terminal repeated its first lines while it streamed
+
+### Notes
+- `--branches` is off by default and `fused_matmul` is off by default in the library, so nothing changes for a run that does not turn them on. The core of the library (`plan()`, `stage()`, `Coordinator`, the hooks and the loader) is not touched, and nothing outside `trash_panda.cli` imports from it
+- Only Qwen3-8B was tried, on one machine. The outline is conservative on purpose, so some questions that would split are answered as one piece, and some that split give sections that repeat each other or lose lists and code. The sections are written without seeing each other. A model that really streams (`--max-vram` below its size) and other model families were not tried
+- Tests: 1399 passed and 14 skipped on an RTX 5070 Ti (CUDA); on the CPU, 1311 passed and 97 skipped
+
 ## [0.4.2] - 2026-12-14
 ### Added
 - `trash-panda chat`: when a folder with models is typed under "Other" in the list, it asks "Use <folder> as your default folder from now on?" (the default answer is no). Yes saves it as the model folder for the next runs; no keeps it for this run only, as before. It is not asked for a folder that is itself a model, a folder without models, the folder that is already the default, or a Hub repo id.

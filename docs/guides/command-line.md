@@ -233,6 +233,40 @@ A model that cannot be loaded, such as one with a quantization config (GPTQ, AWQ
 would have to fuse or split (some mixture-of-experts checkpoints), stops with the message of the loader before the chat begins.
 See the [limitations](../project/limitations.md#transformers-models).
 
+### Parallel parts (experimental)
+
+```
+trash-panda chat --branches 4
+```
+
+writes an answer that splits into parts as several sections **at the same time**. It is experimental and off by default
+(`--branches` is 0). Decoding one token is bound by reading the weights, and the kernel for fp8 weights reads them once for up
+to 16 sequences (see [storage dtype](storage-dtype.md)), so several sections can be written for about the cost of one.
+
+* **How it works.** The model is asked for a short outline of the answer: a numbered list of up to N parts, or `NO_OUTLINE`. Each
+  point is then written as a section of its own, all in one batch, and the sections are shown in order. While the first one
+  streams, a dim line says how many more are being written. Ctrl-C stops every part and shows what came so far. The stats
+  line ends with `N parts in parallel`.
+* **When there is no outline.** A message of fewer than 4 words, one the model gives no outline (a greeting, small talk, code, a
+  story, a calculation or a short fact), and one that leaves too little room for the sections, is answered as one piece, as
+  without `--branches`; the time spent on the outline is counted in its stats. `/seq <message>` answers one message as one piece.
+* **The context is shared.** `--max-context` is divided between the parts: each gets `max_context // N` tokens, the
+  total is rounded down to a multiple of N, and the VRAM for the cache of N sequences is kept free. When a part would get fewer
+  than 128 tokens the command stops with a message (use a larger `--max-context` or fewer `--branches`), and a section is cut short
+  when it would not fit in its share.
+* **The kernel.** The step of several sequences uses the several-row kernel when the weights are stored as fp8 with `fused_matmul`
+  (what the chat chooses for a model that would stream; see `--fp8`). Without it the parts are still decoded together, but the
+  weights are expanded or streamed once per step, and this was not measured.
+
+What to expect, and why it is experimental:
+
+* The outline is conservative on purpose: some questions that would split are answered as one piece, and the model sometimes
+  splits one that does not.
+* The sections are written without seeing each other, so they can repeat or contradict each other, and a part loses the lists and
+  code that a single answer would have.
+* A question that is answered as one piece gets no speedup. Only Qwen3-8B on one machine was tried; a model that really
+  streams, and other model families, were not.
+
 ## `trash-panda trace`
 
 `plan` says what would happen. `trace` shows what did happen: a run that was recorded, replayed in the browser.
