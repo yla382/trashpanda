@@ -115,5 +115,5 @@ nav:
   - Benchmarks: benchmarks.md
   - Project:
       - Known issues: project/known-issues.md
-      - Limitations and scope: project/limitations.md
-      - Roadmap: project/roadmap.md
+      - Backlog: project/backlog.md
+      - Milestones: project/milestone.md

@@ -231,7 +231,7 @@ gave about 10 tokens per second in bf16, with about 4 GB streaming, and 39 to 47
 
 A model that cannot be loaded, such as one with a quantization config (GPTQ, AWQ, bitsandbytes), or files that `transformers`
 would have to fuse or split (some mixture-of-experts checkpoints), stops with the message of the loader before the chat begins.
-See the [limitations](../project/limitations.md#transformers-models).
+See the [backlog](../project/backlog.md#transformers-models).
 
 ### Parallel parts (experimental)
 

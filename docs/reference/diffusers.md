@@ -78,4 +78,4 @@ called while another one is running (a ControlNet inside a transformer) raises a
 | `UserWarning` | a model without weights is left to the normal loading, `pipe.to()` was called, or the renaming rules of a library could not be used (another version of the library) |
 | `FutureWarning` | `TrashPandaPipeline`, the name that `TrashPandaDiffusionPipeline` had in 0.3.0, was used |
 
-See the [limitations](../project/limitations.md#diffusers-pipelines) for what is not covered.
+See the [backlog](../project/backlog.md#diffusers-pipelines) for what is not covered.

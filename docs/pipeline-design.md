@@ -331,7 +331,7 @@ Each step provides evidence for the next.
 
 The benchmark method should be extended in parallel: record per-step times, fix the plan and change one variable per
 comparison, repeat each setting three times in alternating order and report the median, and label cold and warm cache
-runs. A script in `examples/` that works with any model would serve this purpose.
+runs. A benchmark script that works with any model would serve this purpose.
 
 ## 10. Open questions and risks
 

@@ -35,5 +35,4 @@
   harmless, nothing reads those tensors afterwards, and it appears from run to run only by chance. Without the profile
   it should not appear
 * **Tested on one setup so far:** a 12B diffusion model (fp8 with scales) on Windows with an RTX 3060 (12 GB) and
-  16 GB of RAM. Other models, GPUs and operating systems are not covered yet. The unit tests run on the CPU, and
-  `examples/sdxl_benchmark.py` has a path for machines without CUDA (the Apple GPU or the CPU) that is untested
+  16 GB of RAM. Other models, GPUs and operating systems are not covered yet. The unit tests run on the CPU. Running on a machine without CUDA (the Apple GPU or the CPU) is untested

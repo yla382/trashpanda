@@ -143,5 +143,5 @@ block-wise fp8 scales (`weight_scale_inv`) or ComfyUI quantization (`comfy_quant
 
 * The model is in evaluation mode, as after `from_pretrained()` of `transformers`.
 * `model.to(...)` and the `device=` argument of `pipeline()` of `transformers` are not handled yet: see the
-  [limitations](../project/limitations.md#transformers-models).
+  [backlog](../project/backlog.md#transformers-models).
 * The first run writes the block order next to the weights (`<name>_order.json`), so later runs know it.

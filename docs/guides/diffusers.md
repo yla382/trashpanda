@@ -91,7 +91,7 @@ Some pipelines decode the image with a VAE that is large at high resolutions. `p
 * `pipe.to(...)` moves only the components that are not staged, and warns. `enable_model_cpu_offload()` and
   `enable_sequential_cpu_offload()` raise an error: the staging replaces them.
 * The first run of a component writes its block order next to its weights (`<name>_order.json`), so later runs know it.
-* See [limitations](../project/limitations.md#diffusers-pipelines) for the pipelines that are not covered yet.
+* See [backlog](../project/backlog.md#diffusers-pipelines) for the pipelines that are not covered yet.
 
 ## What has been run
 

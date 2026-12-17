@@ -87,4 +87,4 @@ installs the hooks. Returns the model, with `model.trash_panda`. The arguments a
 | `ImportError` | `source` is a repo id and `huggingface_hub` is not installed |
 | `UserWarning` | the rules of `transformers` could not be used for the model (another version of the library), so only the model's own names and a differing first part of a name were paired |
 
-See the [limitations](../project/limitations.md#transformers-models) for what is not covered.
+See the [backlog](../project/backlog.md#transformers-models) for what is not covered.
