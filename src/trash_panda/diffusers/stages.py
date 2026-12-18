@@ -28,7 +28,8 @@ import torch.nn as nn
 from ..offload import Coordinator, Step
 from ..common.meta import buffers_to_keep, place_buffers, restore_buffers, save_buffers, tie_parameters, tied_parameters
 
-METHODS = ("forward", "encode", "decode")           # the entry points of a model that a pipeline calls
+METHODS = ("forward", "encode", "decode", "generate")   # the entry points of a model that a pipeline calls
+RELEASING = ("generate",)                           # the entry points that give the component back when their call ends
 
 
 @dataclass
@@ -38,8 +39,9 @@ class Component:
     `path` is a weight file or an index json (see find_weights()), `key_map` the one that stream_load() takes. `kept` are
     the buffers that the file has nothing for and `ties` the groups of tied weights, as prepare_model() found them (None:
     they are worked out here). `methods`
-    are the methods that start the component's stage when they are called: by default `forward`, `encode` and `decode`,
-    those that the module has. `options` are the arguments of stage() for this component: those of plan() such as
+    are the methods that start the component's stage when they are called: by default `forward`, `encode`, `decode` and
+    `generate`, those that the module has. A `generate()` loads the component before it starts and gives it back when it
+    returns, instead of when the next component starts. `options` are the arguments of stage() for this component: those of plan() such as
     `resident_blocks` or `max_vram`, `skip_prefixes`, `overlap`."""
 
     module: nn.Module
@@ -126,18 +128,18 @@ class Stages:
         if names is None:
             names = tuple(m for m in METHODS if callable(getattr(module, m, None)))
         for method in names:
-            setattr(module, method, self._gated(name, getattr(module, method)))
+            setattr(module, method, self._gated(name, getattr(module, method), release=method in RELEASING))
         module._hf_hook = _Placed(self.device)
         self._wrapped[name] = tuple(names)
 
-    def _gated(self, name: str, inner):
+    def _gated(self, name: str, inner, release: bool = False):
         @functools.wraps(inner)
         def gated(*args, **kwargs):
             self._begin(name)
             try:
                 return inner(*args, **kwargs)
             finally:
-                self._end()
+                self._end(release)
 
         return gated
 
@@ -167,10 +169,12 @@ class Stages:
         self._running = name
         self._depth += 1
 
-    def _end(self) -> None:
+    def _end(self, release: bool = False) -> None:
         self._depth -= 1
         if self._depth == 0:
             self._running = None
+            if release:                                    # the outermost call was generate(): it is done with the component
+                self._leave()
 
     def _open(self) -> None:
         if not self._opened:

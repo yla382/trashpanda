@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.4] - 2026-12-17
+### Added
+- `generate` is an entry point of a staged component, like `forward`, `encode` and `decode` (`stages.METHODS`). It is wrapped for the components that have it, so a staged language model (a text encoder that writes text, for example) can be called through `generate()` in a `Stages` block or a staged diffusers pipeline. `Component.methods` can leave it out
+- Tests: `tests/diffusers/test_stages_generate.py` (the component is loaded before `generate()` starts, once for the whole call, and given back when it returns, also after an error; the next component loads normally; a component called inside `generate()` is refused; only components that have `generate` get the wrapper; `detach()` takes it off)
+
+### Changed
+- A staged component that is called through `generate()` is loaded before the call starts, so that `generate()` does not look at a model on the meta device, and it is given back when the call returns, not when the next component starts. A `forward()`, `encode()` or `decode()` call works as before: the component stays loaded until the next one starts. A component that an earlier `forward()` loaded is also given back after a `generate()`; the next call of it loads it again
+- Docs: milestone 8 (the first point is done)
+
+### Notes
+- The room for the KV cache of a staged `generate()` is not reserved yet: the plan of the component does not know the length of the call. That is the next point of milestone 8
+- Run once on a real model, a Qwen2.5-3B-Instruct component in `Stages` on an RTX 5070 Ti: the 24 tokens of a greedy `generate()` were the same as those of plain transformers, the model was loaded when its first forward ran, and its weights were given back when `generate()` returned. A single run, not a benchmark, and not a diffusers pipeline end to end
+- With `Stages` used directly, `ram_preload` and `vram_preload` are on by default and prepare the next component while one runs, so some of its blocks can be in VRAM after a `generate()` has returned. `TrashPandaDiffusionPipeline` turns them off by default
+- Tests: 1341 passed and 87 skipped on the CPU (torch 2.16 CPU build, with the optional packages)
+
 ## [0.4.3] - 2026-12-15
 ### Added
 - `trash-panda chat --branches N` (experimental, off by default; N is 2 to 8, 0 or 1 is off): an answer that splits into parts is written as up to N sections at the same time. The model is first asked for a short outline (a numbered list of parts, or `NO_OUTLINE`), then every point is written as a section of its own, all in one batch, and the sections are shown in order with a dim line for the ones that are still being written. A message of fewer than 4 words, one that the model gives no outline (a greeting, small talk, code, a story, a calculation, a short fact), and one that leaves too little context for the sections are answered as one piece, as without the option. `/seq <message>` answers one message as one piece. The context is shared: `--max-context` is divided by N (each part gets `max_context // N` and the total is rounded down to a multiple of N; the command stops with a message when a part would get fewer than 128 tokens), and `max_batch=N` is passed to the model so the cache for N sequences is kept free. Ctrl-C stops every part and shows what came so far. The stats line adds `N parts in parallel`. New module `trash_panda.cli.chat.branches` (`plan_message()`, `parse_outline()`, `section_message()`, `BranchStreamer`, `view()`, `stream_branches()`), `Reply.parts`, and the argument `max_batch` of `load_model()`
