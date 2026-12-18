@@ -347,3 +347,35 @@ def test_the_coordinator_cannot_be_entered_twice(tiny_checkpoint):
     with co:
         with pytest.raises(RuntimeError, match="already"):
             co.__enter__()
+
+
+# -- a reserve for one run -------------------------------------------------------------------------------------------
+
+def test_a_reserve_is_added_to_the_reserve_of_the_step_for_that_run_only(tiny_checkpoint, monkeypatch):
+    _, path = tiny_checkpoint
+    seen = []
+    real = stage_module.plan
+    monkeypatch.setattr(stage_module, "plan", lambda *a, **kw: seen.append(kw.get("reserve_vram")) or real(*a, **kw))
+    co = Coordinator(Step("a", lambda: meta_model(), path, reserve_vram=1000, **OPTIONS))
+    with co:
+        with co.stage("a", reserve_vram=500):
+            pass
+        with co.stage("a"):
+            pass
+    assert seen == [1500, 1000]
+
+
+def test_a_reserve_gives_up_the_preloaded_model_and_loads_the_step_again(tiny_checkpoint, preload_calls, monkeypatch):
+    ref, path = tiny_checkpoint
+    x = torch.randn(3, 16)
+    seen = []
+    real = stage_module.plan
+    monkeypatch.setattr(stage_module, "plan", lambda *a, **kw: seen.append(kw.get("reserve_vram")) or real(*a, **kw))
+    co = _coordinator(path, "a", "b")
+    with co:
+        with co.stage("a"):
+            assert co._pending[0] == "b"
+        with co.stage("b", reserve_vram=700) as (model, p, _handle):
+            assert torch.allclose(model(x), ref(x), atol=1e-6)
+            assert p.reserve_bytes == 700                           # the plan made at entry has the room, not the preloaded one
+    assert 700 in seen

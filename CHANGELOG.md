@@ -3,6 +3,22 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.5] - 2026-12-18
+### Added
+- `Coordinator.stage(name, reserve_vram=...)`: VRAM kept free for that run only, added to the step's own `reserve_vram`. A model that was preloaded for the step was planned without it, so it is given up and the step loads as `stage()` does
+- A staged component that is called through `generate()` is planned with room for the KV cache of the call: `Stages` sizes it from the prompt length plus `max_new_tokens` (or `max_length`, beams and `num_return_sequences` as `generate()` counts them), with `call_tokens()` and `kv_cache_bytes()` that `TrashPandaModel` uses for `max_context`, in the `compute_dtype` of the component (bf16 when it has none). `Stages.activate(name, reserve=0)` takes the reserve
+- Tests: `tests/diffusers/test_stages_kv_reserve.py` (the reserve and the plan's `reserve_bytes`, a call that cannot be sized, a component with no `config`, `forward()` reserves nothing, a loaded component is loaded again for a bigger reserve and stays when none is needed, each call is planned for its own cache) and two in `tests/offload/test_coordinator.py` (the reserve adds to the step's own for one run only; it gives up the preloaded model)
+
+### Changed
+- A component that an earlier `forward()` loaded is loaded again when a `generate()` needs a reserve its plan does not have. A call that cannot be sized (no tensor input, no length, a component with no `config`) runs with nothing kept, as before
+- Docs: the pipeline guide and reference, the stages reference (`reserve_vram`), milestone 8 (the second point is done)
+
+### Notes
+- A cache layout that cannot be sized (sliding window, compressed keys) raises the `NotImplementedError` of `kv_cache_bytes()` when `generate()` is called. A clearer message is the last point of milestone 8
+- Nothing refuses a call that is longer than the reserve: the call sets the reserve. If the cache does not fit in the VRAM, the planner's warnings apply as for any plan
+- Run once on a real model, a Qwen2.5-3B-Instruct component in `Stages` with `max_vram="3GB"` on an RTX 5070 Ti: the `reserve_bytes` of the plan equalled `kv_cache_bytes()` for a 7-token prompt with 32 new tokens and for a 1501-token prompt with 256 new tokens, all new tokens were made, and the component was given back after each call. Two single runs, not a benchmark, and not a diffusers pipeline end to end
+- Tests: 1336 passed and 97 skipped on the CPU (torch 2.8 CPU build)
+
 ## [0.4.4] - 2026-12-17
 ### Added
 - `generate` is an entry point of a staged component, like `forward`, `encode` and `decode` (`stages.METHODS`). It is wrapped for the components that have it, so a staged language model (a text encoder that writes text, for example) can be called through `generate()` in a `Stages` block or a staged diffusers pipeline. `Component.methods` can leave it out

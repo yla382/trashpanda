@@ -56,7 +56,7 @@ The returned pipeline has these in addition to its own:
 
 | Name | What it does |
 |---|---|
-| `pipe(...)` | runs the pipeline's call inside the stages. Each staged component loads when it is first called and is given back when the next one starts; all are given back when the call ends |
+| `pipe(...)` | runs the pipeline's call inside the stages. Each staged component loads when it is first called and is given back when the next one starts; all are given back when the call ends. A component called through `generate()` is loaded for that call, with room kept for its KV cache (the prompt plus `max_new_tokens`), and given back when the call returns |
 | `pipe.stages` | the stages of the pipeline. `pipe.stages.components` maps each staged name to its component, in run order; `pipe.stages.plans` maps a name to its plan from the latest time it ran; `pipe.stages.active` is the name of the component that is loaded, or `None` |
 | `pipe.release()` | gives back the component that is loaded. A call of the pipeline does this when it ends; use it after calling a component or a method such as `encode_prompt()` outside a call |
 | `pipe.to(...)` | moves the components that are not staged and leaves the staged ones where trash-panda puts them. It warns |

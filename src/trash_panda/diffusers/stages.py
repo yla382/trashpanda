@@ -25,7 +25,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 import torch
 import torch.nn as nn
 
-from ..offload import Coordinator, Step
+from ..offload import Coordinator, Step, parse_dtype
+from ..transformers.kv_cache import call_tokens, kv_cache_bytes
 from ..common.meta import buffers_to_keep, place_buffers, restore_buffers, save_buffers, tie_parameters, tied_parameters
 
 METHODS = ("forward", "encode", "decode", "generate")   # the entry points of a model that a pipeline calls
@@ -104,6 +105,7 @@ class Stages:
         self._opened = False
         self._stage = None                                 # the stage that is open: the context manager of co.stage()
         self._active: Optional[str] = None                 # the component that is loaded
+        self._reserved = 0                                 # the VRAM its plan keeps free for a KV cache, from a generate() call
         self._running: Optional[str] = None                # the component whose method is running
         self._depth = 0
         for name, component in self.components.items():
@@ -135,13 +137,26 @@ class Stages:
     def _gated(self, name: str, inner, release: bool = False):
         @functools.wraps(inner)
         def gated(*args, **kwargs):
-            self._begin(name)
+            self._begin(name, self._cache_bytes(name, args, kwargs) if release else 0)
             try:
                 return inner(*args, **kwargs)
             finally:
                 self._end(release)
 
         return gated
+
+    def _cache_bytes(self, name: str, args: tuple, kwargs: dict) -> int:
+        """The VRAM that the KV cache of this generate() call needs: sized from the prompt and `max_new_tokens` by the sizing
+        that TrashPandaModel uses, in the compute dtype of the component. 0 when the call cannot be sized (no tensor
+        input, no length given, no config): it then runs with no room kept, as it did before."""
+        component = self.components[name]
+        config = getattr(component.module, "config", None)
+        found = call_tokens(component.module, args, kwargs) if config is not None else None
+        if found is None:
+            return 0
+        rows, total = found
+        dtype = parse_dtype(component.options.get("compute_dtype")) or torch.bfloat16
+        return kv_cache_bytes(config, total, batch=rows, dtype=dtype)
 
     def detach(self) -> None:
         """Give the components back as they were: close the stages and take the wrappers and `_hf_hook` off."""
@@ -161,11 +176,11 @@ class Stages:
         """The name of the component that is loaded, or None."""
         return self._active
 
-    def _begin(self, name: str) -> None:
+    def _begin(self, name: str, reserve: int = 0) -> None:
         if self._running is not None and self._running != name:
             raise RuntimeError(f"{name!r} was called while {self._running!r} was running. Components that run inside each "
                                "other cannot be staged: loading one would give back the model that is running")
-        self.activate(name)
+        self.activate(name, reserve)
         self._running = name
         self._depth += 1
 
@@ -181,19 +196,22 @@ class Stages:
             self.coordinator.__enter__()
             self._opened = True
 
-    def activate(self, name: str) -> None:
-        """Load component `name` if it is not the one that is loaded, giving back the one that was."""
+    def activate(self, name: str, reserve: int = 0) -> None:
+        """Load component `name` if it is not the one that is loaded, giving back the one that was. `reserve` is the VRAM
+        to keep free for a KV cache: a component that is loaded with a smaller reserve is loaded again (unless it is
+        running), because its plan did not leave room for the cache."""
         if name not in self.components:
             raise KeyError(f"no component named {name!r}; they are {list(self.components)}")
-        if self._active == name:
+        if self._active == name and (reserve <= self._reserved or self._running is not None):
             return
         if self._running is not None:
             raise RuntimeError(f"cannot load {name!r} while {self._running!r} is running")
         self._leave()
         self._open()
-        stage = self.coordinator.stage(name, **self._flags)
+        flags = dict(self._flags, reserve_vram=reserve) if reserve else self._flags
+        stage = self.coordinator.stage(name, **flags)
         model, plan, _handle = stage.__enter__()
-        self._stage, self._active = stage, name
+        self._stage, self._active, self._reserved = stage, name, reserve
         self.plans[name] = plan
         try:
             if model is not self.components[name].module:
@@ -205,7 +223,7 @@ class Stages:
             raise
 
     def _leave(self, error=(None, None, None)) -> None:
-        stage, self._stage, self._active = self._stage, None, None
+        stage, self._stage, self._active, self._reserved = self._stage, None, None, 0
         if stage is not None:
             stage.__exit__(*error)
 

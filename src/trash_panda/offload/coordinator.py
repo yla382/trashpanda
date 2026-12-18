@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import gc
 from contextlib import contextmanager
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 from . import config
 from . import trace as _trace
 from .hooks import _PinnedPool, _empty_host_cache
+from .planner import parse_bytes
 from .stage import PendingStage, preload
 from .stage import stage as open_stage
 
@@ -133,8 +134,13 @@ class Coordinator:
         return None
 
     @contextmanager
-    def stage(self, name: str, *, then=_NEXT, ram_preload: bool = True, vram_preload: bool = True):
+    def stage(self, name: str, *, then=_NEXT, ram_preload: bool = True, vram_preload: bool = True,
+              reserve_vram: Union[None, int, str] = None):
         """Run step `name`: the block gets `(model, plan, handle)`, and the model is released when it ends.
+
+        `reserve_vram` is VRAM to keep free for this run only, on top of the step's own `reserve_vram` (the KV cache that
+        a generate() call is going to make, for one). A preloaded model for this step was planned without it, so it is
+        given up and the model is loaded as stage() does.
 
         `then` names the step to prepare while this one runs: by default the next step in the order of the Coordinator;
         None when there is none. What is prepared is set by the two flags, which are about that next step:
@@ -149,9 +155,16 @@ class Coordinator:
         step = self._step(name)
         following = self._following(step, then) if (ram_preload or vram_preload) else None
         pending = self._take_pending(name)
+        options = dict(step.options)
+        extra = parse_bytes(reserve_vram) or 0
+        if extra:
+            if pending is not None:
+                pending.cancel()
+                pending = None
+            options["reserve_vram"] = (parse_bytes(options.get("reserve_vram")) or 0) + extra
         self._busy = True
         try:
-            entered = pending if pending is not None else open_stage(step.build, step.path, pool=self.pool, **step.options)
+            entered = pending if pending is not None else open_stage(step.build, step.path, pool=self.pool, **options)
             with entered as (model, p, handle):
                 if following is not None:
                     self._pending = (following.name, preload(

@@ -40,7 +40,7 @@ A folder that exists is used as a folder. `hub=True` forces a repo id and `hub=F
 The large components are the models that the pipeline's `model_cpu_offload_seq` names, for example the two text
 encoders, the UNet and the VAE of SDXL. Each is built without weights (on the meta device, with its real buffers), and
 loaded when the pipeline first calls it. When the next one starts, the previous one is given back, and all are given back
-when the call ends. The tokenizers, the scheduler and any component that is not staged load the normal way.
+when the call ends. A component that is called through `generate()` is loaded for the whole call and given back when it returns, with VRAM kept free for the KV cache of that call: the prompt plus `max_new_tokens`, sized from the component's config as `max_context` does for `TrashPandaModel`. A call whose length is not given runs with nothing kept. The tokenizers, the scheduler and any component that is not staged load the normal way.
 
 ```python
 print(list(pipe.stages.components))     # the staged components, in order

@@ -107,6 +107,7 @@ Runs one step and yields `(model, plan, handle)`; the model is released when the
 | `then` | the next step | the step to prepare while this one runs; `None` for none |
 | `ram_preload` | `True` | read the next step's RAM tier into memory in the background; `False` leaves it mapped |
 | `vram_preload` | `True` | load the next step's GPU blocks early; `False` loads them when the step starts |
+| `reserve_vram` | `None` | VRAM kept free for this run only, on top of the step's own `reserve_vram` (the KV cache of a `generate()` call). A preloaded model for this step was planned without it, so it is given up and the step loads as `stage()` does |
 
 ```python
 co = Coordinator(Step("text", build_text, text_path), Step("unet", build_unet, unet_path))
