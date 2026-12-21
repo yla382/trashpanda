@@ -91,6 +91,20 @@ Some pipelines decode the image with a VAE that is large at high resolutions. `p
 * `pipe.to(...)` moves only the components that are not staged, and warns. `enable_model_cpu_offload()` and
   `enable_sequential_cpu_offload()` raise an error: the staging replaces them.
 * The first run of a component writes its block order next to its weights (`<name>_order.json`), so later runs know it.
+* Some diffusion model pipelines call a model's `generate()` for an optional feature, such as prompt enhancement. They run
+  with that feature off:
+
+  | Pipeline | Feature | Default in `diffusers` | In a staged pipeline |
+  |---|---|---|---|
+  | `ltx2` | prompt enhancement (`enable_prompt_enhancement`) | off | stays off |
+  | `flux2` | prompt upsampling (`caption_upsample_temperature`) | off | stays off |
+  | `kandinsky6` | `expand_prompts` | off | stays off |
+  | `longcat_image` | prompt rewrite (`enable_prompt_rewrite`) | on | switched off, with a warning, unless the call gives the argument |
+  | `ernie_image` | prompt rewrite by the `pe` model (`use_pe`) | on | switched off, with a warning, unless the call gives the argument |
+  | `qwenimage_layered` | captions the image when the prompt is empty | on for an empty prompt | always give a prompt |
+
+  `glm_image` is not in the table: it calls `generate()` for its core path (`generate_prior_tokens`), so it is not optional.
+  Passing `prior_token_ids` skips that call.
 * See [backlog](../project/backlog.md#diffusers-pipelines) for the pipelines that are not covered yet.
 
 ## What has been run

@@ -16,9 +16,10 @@ they are needed, not before."""
 from __future__ import annotations
 
 import importlib
+import inspect
 import warnings
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -35,6 +36,31 @@ from .weights import read_model_index
 
 _STAGED_CLASSES: Dict[type, type] = {}
 _PRELOAD_KEYS = ("ram", "vram")
+
+# Pipelines that call a model's generate() for an optional feature that diffusers turns ON by default: the folder of the
+# pipeline in diffusers (a segment of the class's module path, as in `diffusers.pipelines.longcat_image`) and the
+# arguments that turn the feature off, {argument: its off value}. A pipeline whose feature is off by default (ltx2, flux2,
+# kandinsky6) needs no entry. qwenimage_layered captions the image when the prompt is empty: no argument, so no entry.
+FEATURE_OFF: Dict[str, Dict[str, Any]] = {
+    "longcat_image": {"enable_prompt_rewrite": False},
+    "ernie_image": {"use_pe": False},
+}
+
+
+def _feature_off(pipeline_class: type) -> Dict[str, Tuple[int, Any]]:
+    """The arguments to give a call of `pipeline_class` so that its optional generate() feature is off: {argument:
+    (its position among the positional arguments after `self`, its off value)}. Only arguments that its `__call__` has
+    by name are listed, so a diffusers version without one is left alone."""
+    segments = set(getattr(pipeline_class, "__module__", "").split("."))
+    wanted = {name: off for folder, arguments in FEATURE_OFF.items() if folder in segments for name, off in arguments.items()}
+    if not wanted:
+        return {}
+    try:
+        parameters = list(inspect.signature(pipeline_class.__call__).parameters.values())[1:]    # [1:]: self
+    except (TypeError, ValueError):
+        return {}
+    return {p.name: (i, wanted[p.name]) for i, p in enumerate(parameters)
+            if p.name in wanted and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
 
 
 def _load_class(library: str, class_name: str):
@@ -161,6 +187,7 @@ class StagedPipelineMixin:
     pipeline that would fight the stages. It has no `__init__`: the pipeline's own is used."""
 
     _trash_panda_stages: Stages
+    _trash_panda_feature_off: Dict[str, Tuple[int, Any]] = {}      # see _feature_off()
 
     @property
     def stages(self) -> Stages:
@@ -168,6 +195,16 @@ class StagedPipelineMixin:
         return self._trash_panda_stages
 
     def __call__(self, *args, **kwargs):
+        """The call of the pipeline inside the stages. An optional feature that calls a model's generate() and that diffusers
+        turns on by default (prompt rewriting in `longcat_image` and `ernie_image`) is switched off unless the call gives
+        that argument itself: pass it as True to keep the feature."""
+        switched = [name for name, (position, _off) in self._trash_panda_feature_off.items()
+                    if name not in kwargs and position >= len(args)]
+        for name in switched:
+            kwargs[name] = self._trash_panda_feature_off[name][1]
+        if switched:
+            warnings.warn(f"trash-panda: {type(self).__name__} runs with {switched} off, as the staged models do not run the "
+                          "text generation of that feature yet: pass it as an argument to choose", UserWarning, stacklevel=2)
         with self._trash_panda_stages:
             return super().__call__(*args, **kwargs)
 
@@ -202,7 +239,7 @@ def _staged_class(pipeline_class: type) -> type:
     if made is None:
         made = type(pipeline_class.__name__, (StagedPipelineMixin, pipeline_class),
                     {"__module__": pipeline_class.__module__, "__qualname__": pipeline_class.__qualname__,
-                     "__doc__": pipeline_class.__doc__})
+                     "__doc__": pipeline_class.__doc__, "_trash_panda_feature_off": _feature_off(pipeline_class)})
         _STAGED_CLASSES[pipeline_class] = made
     return made
 

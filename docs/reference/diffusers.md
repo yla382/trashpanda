@@ -56,7 +56,7 @@ The returned pipeline has these in addition to its own:
 
 | Name | What it does |
 |---|---|
-| `pipe(...)` | runs the pipeline's call inside the stages. Each staged component loads when it is first called and is given back when the next one starts; all are given back when the call ends. A component called through `generate()` is loaded for that call, with room kept for its KV cache (the prompt plus `max_new_tokens`), and given back when the call returns |
+| `pipe(...)` | runs the pipeline's call inside the stages. Each staged component loads when it is first called and is given back when the next one starts; all are given back when the call ends. A component called through `generate()` is loaded for that call, with room kept for its KV cache (the prompt plus `max_new_tokens`), and given back when the call returns. A diffusion model pipeline that calls `generate()` for an optional feature that `diffusers` turns on by default (`longcat_image`: `enable_prompt_rewrite`, `ernie_image`: `use_pe`) is called with that argument `False`, with a warning, unless the call gives it. The others run with it off already: see [what to know](../guides/diffusers.md#what-to-know) |
 | `pipe.stages` | the stages of the pipeline. `pipe.stages.components` maps each staged name to its component, in run order; `pipe.stages.plans` maps a name to its plan from the latest time it ran; `pipe.stages.active` is the name of the component that is loaded, or `None` |
 | `pipe.release()` | gives back the component that is loaded. A call of the pipeline does this when it ends; use it after calling a component or a method such as `encode_prompt()` outside a call |
 | `pipe.to(...)` | moves the components that are not staged and leaves the staged ones where trash-panda puts them. It warns |
@@ -75,7 +75,7 @@ called while another one is running (a ControlNet inside a transformer) raises a
 | `FileNotFoundError` | a staged component has no safetensors weights, or none of the `variant` that was asked for (the message lists what is there); there is no `model_index.json` |
 | `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |
 | `ImportError` | `source` is a repo id and `huggingface_hub` is not installed |
-| `UserWarning` | a model without weights is left to the normal loading, `pipe.to()` was called, or the renaming rules of a library could not be used (another version of the library) |
+| `UserWarning` | a model without weights is left to the normal loading, `pipe.to()` was called, a call switched off the optional `generate()` feature of its pipeline, or the renaming rules of a library could not be used (another version of the library) |
 | `FutureWarning` | `TrashPandaPipeline`, the name that `TrashPandaDiffusionPipeline` had in 0.3.0, was used |
 
 See the [backlog](../project/backlog.md#diffusers-pipelines) for what is not covered.

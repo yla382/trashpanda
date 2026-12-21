@@ -3,6 +3,20 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.6] - 2026-12-21
+### Added
+- A staged diffusion model pipeline whose `diffusers` class calls a model's `generate()` for an optional feature that is on by default runs with that feature off: `longcat_image` is called with `enable_prompt_rewrite=False` and `ernie_image` with `use_pe=False`, unless the call gives the argument itself (by keyword or by position; pass `True` to keep the feature). The call warns when it does this. The pipelines are found by the folder of their module in `diffusers` (`trash_panda.diffusers.pipeline.FEATURE_OFF`), and an argument is added only when the class's `__call__` has it by name, so a `diffusers` version without it is left alone
+- Docs: a table in the pipeline guide of the diffusion model pipelines that call `generate()` only optionally (`ltx2`, `flux2`, `kandinsky6`, `longcat_image`, `ernie_image`, `qwenimage_layered`) and what each one does with the feature off; `glm_image` is named as not optional
+- Tests: `tests/diffusers/test_feature_off.py` (the argument is switched off by default, keyword-only or not; one given by keyword or by position is kept; a position before it does not count; a class without the argument, one that is not listed, one with only `**kwargs`, and one with no module path are left alone; a decorated `__call__` is read through the decorator)
+
+### Changed
+- Docs: the pipeline reference (the staged call and its warning), milestone 8 (the third point is done)
+
+### Notes
+- `ltx2`, `flux2` and `kandinsky6` have the feature off by default, so nothing is added for them. `qwenimage_layered` captions the image only when the prompt is empty: there is no argument to turn off, so it needs a prompt. `glm_image` always calls `generate()` for its core path, so it is not optional and is left to the next point of milestone 8
+- The names `longcat_image`, `ernie_image`, `enable_prompt_rewrite` and `use_pe` were checked against the `diffusers` source on 2026-12-21. The tests use stand-in classes: no real pipeline was run, as that needs its weights
+- Tests: 1431 passed and 19 skipped (torch 2.15.0, CUDA build, with `PYTHONPATH=src` so the tests that start a new interpreter find the package)
+
 ## [0.4.5] - 2026-12-18
 ### Added
 - `Coordinator.stage(name, reserve_vram=...)`: VRAM kept free for that run only, added to the step's own `reserve_vram`. A model that was preloaded for the step was planned without it, so it is given up and the step loads as `stage()` does
