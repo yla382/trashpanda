@@ -24,11 +24,6 @@
   main thread waiting for blocks. Every cold read on that machine ran at 0.36 to 0.42 GB/s, however it was read, so
   only a faster drive shortens it. `TRASH_PANDA_RAM_IN_MEMORY=1` moves the read to the load, before the first step, but
   the total time is not shorter (see "Settings and environment variables")
-* **Checkpoints with the same file name share an order file name.** The order file is named after the checkpoint file
-  plus `_order.json`. Diffusers models are usually all called `diffusion_pytorch_model.safetensors`, so with one shared
-  `order_file_destination` they overwrite each other's file. With the default location, next to the checkpoint, this
-  does not happen. A file that names a block the model does not have is ignored, so nothing breaks, but the file is
-  rewritten on every run
 * **A PyTorch warning with the profile on.** With `TRASH_PANDA_PROFILE=1`, a release may print
   `Deallocating Tensor that still has live PyObject references`. The memory trace of the
   profile keeps a weak reference to every large tensor it finds, and PyTorch warns when one of them is freed. It is

@@ -61,5 +61,14 @@
 - A staged component that is called through `generate()` is loaded for the whole call and released after it ✅
 - Room for the KV cache is reserved from the prompt length plus `max_new_tokens`, using the sizing `TrashPandaModel` already has ✅
 - Pipelines that use `generate()` only optionally (for example `ltx2`, where prompt enhancement is a flag) run with the feature off, and the limitations say so ✅
-- One real pipeline from the list (`flux2`, `ltx2`, `glm_image`, `longcat_image`, `qwenimage_layered`, `kandinsky6`, `ernie_image`) is run end to end with generation on
+- One real pipeline from the list (`flux2`, `ltx2`, `glm_image`, `longcat_image`, `qwenimage_layered`, `kandinsky6`, `ernie_image`) is run end to end with generation on ✅
 - Cache layouts that cannot be sized (sliding window, compressed keys) are refused with a clear message
+
+## Milestone 9: Closing the limits of the two wrappers - Planned
+
+- `TrashPandaDiffusionPipeline` and `TrashPandaModel` pick the pipeline or model class from the model (`model_index.json`, the config), so the class argument can be left out
+- A component used twice in one pipeline call stays loaded between the two uses
+- `TrashPandaModel` works with `pipeline()` and `model.to(...)`: the device has an index, and `to()` only warns
+- ComfyUI `int8_tensorwise` files are read through both wrappers
+- fp8 checkpoints with block-wise scales (`weight_scale_inv`, one scale per 128 x 128 block) are read
+- Checkpoints with the same file name no longer overwrite each other's order file when `order_file_destination` is shared

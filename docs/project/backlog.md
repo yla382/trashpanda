@@ -32,8 +32,6 @@ What trash-panda does not do yet, grouped by subject. Nothing here is promised o
   int8 expansion (a float32 pass, and with ConvRot a Hadamard product), whose cost was not measured and which `fused_expand` does
   not cover
 * **A cost model** that chooses between GPU, RAM and disk from measured disk and PCIe speed
-* **A component used twice** in one pipeline call is loaded again for the second use (see
-  [diffusers pipelines](#diffusers-pipelines))
 
 ## Language models
 
@@ -75,12 +73,8 @@ the speed of the card's memory, so a token is still two to three times that floo
 
 * **Not read at all:** GPTQ, AWQ, bitsandbytes and 4-bit formats in general (for example nvfp4), GGUF and `.bin` files. A model with
   a `quantization_config` is refused with a message. GGUF could come through `llama-cpp-python` as a separate backend
-* **fp8 checkpoints with block-wise scales** (`weight_scale_inv`, the layout used on the Hugging Face Hub), with one scale per
-  128 x 128 block of weights, are refused today. It touches the scale lookup, the expansion and the staging of the scales
 * **4-bit and 8-bit weights.** They would halve the bytes read again, with the same kind of kernel and a larger loss of accuracy.
   NF4 with `bitsandbytes` or our own implementation are the two ways to get there.
-* **ComfyUI int8 in the wrappers.** `TrashPandaModel` and the diffusers pipeline still refuse `int8_tensorwise` files, which only
-  `stage()`, `Coordinator` and `stream_load()` read
 * **The limits of the fp8 kernel.** It handles an `nn.Linear` with a `float8_e4m3fn` weight and one scale, for one to 16 rows of
   input (the rows kernel needs a bfloat16 or float16 compute dtype). A prompt, more than 16 rows, per-row scales, `float8_e5m2`
   weights and layers that are not an exact `nn.Linear` (a fused `qkv`, a `Conv1D`) are expanded first. A larger version of the
@@ -96,29 +90,20 @@ the speed of the card's memory, so a token is still two to three times that floo
 `TrashPandaDiffusionPipeline` (see [running a diffusers pipeline](../guides/diffusers.md)) stages the components of a pipeline
 that are single forward passes: text encoders, the denoiser and the VAE. It has these limits:
 
-* **A component used twice** in one call is loaded again for the second use
 * **ControlNet and other components nested inside a component** are not staged. ControlNet is an extra network that steers a
   diffusion model with a guide image (edges, pose, depth). It runs alongside the diffusion model at every denoising step, so
   both models must be loaded at the same time
 * **Pipelines without a `model_cpu_offload_seq`** need `order=`, because the order of the components comes from it
 * **`pipe.to(...)` and `enable_model_cpu_offload()` / `enable_sequential_cpu_offload()`** are not supported on a staged
   pipeline: the first moves only the components that are not staged, and the other two raise an error
-* **The class is passed in**: `TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "repo")`. `diffusers` picks
-  it from `model_index.json` (`DiffusionPipeline`), and the class could do the same, with the argument left out
 
 ## Transformers models
 
 `TrashPandaModel` (see [running a transformers model](../guides/transformers.md)) loads a `transformers` model with its weights
 streamed. It has these limits:
 
-* **`pipeline()` and `model.to(...)`** are not handled. `pipeline()` of `transformers` calls `model.to(device)` on a model
-  whose `device` is not the one it picked, and the device that the wrapper reports by default has no index (`cuda`, where
-  `pipeline()` picks `cuda:0`). The device needs an index, and `to()` needs to do nothing but warn, as it does on a
-  [diffusers pipeline](../guides/diffusers.md). For now, call the model and `generate()` directly
 * **Weights that a model keeps in float32** (`_keep_in_fp32_modules`, for example the `wo` layers of a T5) are expanded to the
   compute dtype like the others. How the planner sizes them and how the loader handles them has to be tested on a real model
-* **The class is passed in**: `TrashPandaModel.from_pretrained(AutoModelForCausalLM, "repo")`. `transformers` picks it from the
-  config (`AutoModel`), and the class could do the same, with the argument left out
 * **Tokenizers and processors** are not loaded: load them with `transformers` as usual
 
 ## Weight files and names
