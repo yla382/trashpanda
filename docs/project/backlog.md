@@ -56,11 +56,15 @@ the speed of the card's memory, so a token is still two to three times that floo
 * **Computing the RAM tier on the CPU** instead of copying it to the GPU, as llama.cpp does, for token-by-token
   generation
 * **Batching for language models**, so one weight copy serves many sequences
-* **The rest of the KV-cache budget.** `max_context` keeps room for the cache of a model whose layers all keep a full key and
-  value per token. Two parts are open: sizing the other layouts (sliding-window layers, linear attention, compressed keys),
-  which are refused today, and a static cache (`cache_implementation="static"` with `max_cache_len`, or a `StaticCache` that the
-  wrapper builds and passes to `generate()`), which would allocate the room instead of only keeping it free and so make the
-  limit hold. It is worth doing if a benchmark shows a gain, or if a cache made some other way runs out of VRAM.
+* **Sizing the other cache layouts.** `max_context` and a staged `generate()` size the cache of a model whose layers all keep a
+  full key and value per token. A model with sliding-window layers, linear attention or compressed keys (MLA) is refused with a
+  message that says which one it is, because a guess would be wrong in either direction. Supporting them means working out the
+  size of each: a sliding-window layer keeps at most the window, a linear-attention layer keeps a fixed state, and a compressed
+  cache keeps a latent per token instead of a key and a value. Each needs a check against the cache that `transformers` really
+  builds for a real model.
+* **A static cache** (`cache_implementation="static"` with `max_cache_len`, or a `StaticCache` that the wrapper builds and passes
+  to `generate()`), which would allocate the room instead of only keeping it free and so make the `max_context` limit hold. It is
+  worth doing if a benchmark shows a gain, or if a cache made some other way runs out of VRAM.
 * **Pinned weights and the prefetcher.** With `lookahead` above 0 a streamed tensor is copied through a pinned buffer of the
   pool first. When `pin_ram` has already pinned the tensor, that first copy could be skipped. `pin_ram` is off by default,
   because it reads every streamed tensor while loading, and `trash-panda chat` turns it on; whether it should be the default

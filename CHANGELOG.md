@@ -3,6 +3,20 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.7] - 2026-12-22
+### Added
+- A staged diffusion model pipeline component whose KV cache cannot be sized (sliding-window layers, linear attention, compressed keys) is refused when its `generate()` is called, before anything is loaded: `Stages` raises a `NotImplementedError` that names the component and the layout (`generate() of the component 'x' was refused before anything was loaded: the KV cache of this model cannot be sized: it uses a sliding window ...`). Its `forward()` calls still run, and a pipeline that never calls `generate()` on it is not affected
+- Tests: three cases in `tests/diffusers/test_stages_kv_reserve.py` (sliding window, `sliding_attention` in `layer_types`, compressed keys: the message names the component and the layout, no stage is opened, nothing is loaded, `forward()` still runs) and one that a forward-only call is not refused
+
+### Changed
+- `kv_cache_bytes()` says which layout it cannot size (`layer_types` that are not all `full_attention`, a sliding window, or compressed keys through `kv_lora_rank`) in one message for `TrashPandaModel(max_context=...)` and for the staged `generate()`. The message no longer starts with `max_context:`, which a staged call does not have. It is still a `NotImplementedError`. The helper is `_unsized_layout()`
+- Docs: the pipeline guide and reference, the transformers reference and guide (the refusal and its message), the backlog (sizing the other cache layouts and the static cache are two points now), milestone 8 (the last point is done; the milestone is completed)
+
+### Notes
+- Sizing these layouts is not done, only refused with a clearer message: it is in the backlog
+- Not run on a real model: the tests use stand-in components with the config of each layout
+- Tests: 1352 passed and 97 skipped on the CPU (torch 2.8.0, CPU build, with `PYTHONPATH=src`)
+
 ## [0.4.6] - 2026-12-21
 ### Added
 - A staged diffusion model pipeline whose `diffusers` class calls a model's `generate()` for an optional feature that is on by default runs with that feature off: `longcat_image` is called with `enable_prompt_rewrite=False` and `ernie_image` with `use_pe=False`, unless the call gives the argument itself (by keyword or by position; pass `True` to keep the feature). The call warns when it does this. The pipelines are found by the folder of their module in `diffusers` (`trash_panda.diffusers.pipeline.FEATURE_OFF`), and an argument is added only when the class's `__call__` has it by name, so a `diffusers` version without it is left alone

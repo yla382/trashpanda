@@ -28,6 +28,19 @@ def _text_config(config):
     return getattr(config, "text_config", config)
 
 
+def _unsized_layout(cfg) -> Optional[str]:
+    """What makes the cache of this config impossible to size (said in a few words), or None when every layer keeps a full key
+    and value for each token."""
+    types = getattr(cfg, "layer_types", None)
+    if types is not None and any(t != "full_attention" for t in types):
+        return f"its layers are not all full attention (layer_types: {', '.join(sorted(set(types)))})"
+    if getattr(cfg, "use_sliding_window", False):
+        return "it uses a sliding window"
+    if getattr(cfg, "kv_lora_rank", None) is not None:
+        return "it keeps compressed keys (kv_lora_rank is set)"
+    return None
+
+
 def kv_cache_bytes(config: Any, max_context: int, *, batch: int = 1, dtype: torch.dtype = torch.bfloat16) -> int:
     """The size in bytes of the KV cache for `batch` sequences of `max_context` tokens, from the model's config.
 
@@ -36,13 +49,11 @@ def kv_cache_bytes(config: Any, max_context: int, *, batch: int = 1, dtype: torc
     Raises NotImplementedError for a model whose layers do not all keep a full key and value per token, and ValueError when the
     config does not say how many layers, heads or head dimensions there are."""
     cfg = _text_config(config)
-    types = getattr(cfg, "layer_types", None)
-    if types is not None and any(t != "full_attention" for t in types):
+    why = _unsized_layout(cfg)
+    if why is not None:
         raise NotImplementedError(
-            f"max_context: the layers of this model are not all full attention ({sorted(set(types))}); "
-            "the size of its cache is not worked out yet.")
-    if getattr(cfg, "use_sliding_window", False) or getattr(cfg, "kv_lora_rank", None) is not None:
-        raise NotImplementedError("max_context: the cache of this model (sliding window or compressed keys) is not sized yet.")
+            f"the KV cache of this model cannot be sized: {why}. trash-panda sizes only models whose every layer keeps a full "
+            "key and value for each token, because a guess would be wrong in either direction.")
 
     layers = getattr(cfg, "num_hidden_layers", None)
     heads = getattr(cfg, "num_attention_heads", None)

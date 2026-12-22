@@ -148,7 +148,8 @@ class Stages:
     def _cache_bytes(self, name: str, args: tuple, kwargs: dict) -> int:
         """The VRAM that the KV cache of this generate() call needs: sized from the prompt and `max_new_tokens` by the sizing
         that TrashPandaModel uses, in the compute dtype of the component. 0 when the call cannot be sized (no tensor
-        input, no length given, no config): it then runs with no room kept, as it did before."""
+        input, no length given, no config): it then runs with no room kept, as it did before. A cache layout that cannot be
+        sized (sliding window, linear attention, compressed keys) raises NotImplementedError that names the component."""
         component = self.components[name]
         config = getattr(component.module, "config", None)
         found = call_tokens(component.module, args, kwargs) if config is not None else None
@@ -156,7 +157,10 @@ class Stages:
             return 0
         rows, total = found
         dtype = parse_dtype(component.options.get("compute_dtype")) or torch.bfloat16
-        return kv_cache_bytes(config, total, batch=rows, dtype=dtype)
+        try:
+            return kv_cache_bytes(config, total, batch=rows, dtype=dtype)
+        except NotImplementedError as err:
+            raise NotImplementedError(f"generate() of the component {name!r} was refused before anything was loaded: {err}") from err
 
     def detach(self) -> None:
         """Give the components back as they were: close the stages and take the wrappers and `_hf_hook` off."""

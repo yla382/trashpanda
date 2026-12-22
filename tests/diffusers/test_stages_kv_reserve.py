@@ -104,3 +104,25 @@ def test_every_generate_call_is_planned_for_its_own_cache(parts, reserves):
         lm.generate(x(), max_new_tokens=8)
         lm.generate(x(), max_new_tokens=16)
     assert [r for _, r in reserves] == [cache(24, rows=3), cache(32, rows=3)]
+
+
+@pytest.mark.parametrize("extra, said", [({"use_sliding_window": True}, "sliding window"),
+                                         ({"layer_types": ["full_attention", "sliding_attention"]}, "sliding_attention"),
+                                         ({"kv_lora_rank": 512}, "compressed keys")])
+def test_a_cache_layout_that_cannot_be_sized_is_refused_before_anything_loads(parts, reserves, extra, said):
+    lm = parts.modules["lm"]
+    lm.config = SimpleNamespace(**vars(CONFIG), **extra)
+    with parts.stages:
+        with pytest.raises(NotImplementedError, match="'lm'") as refused:
+            lm.generate(x(), max_new_tokens=8)
+        assert said in str(refused.value) and "cannot be sized" in str(refused.value)
+        assert reserves == []                                         # no stage was opened for it
+        assert parts.stages.active is None and not loaded(lm)
+        lm(x())                                                       # the component still runs through forward()
+    assert reserves == [("lm", None)]
+
+
+def test_a_cache_layout_that_cannot_be_sized_is_not_refused_without_a_generate_call(parts, reserves):
+    parts.modules["lm"].config = SimpleNamespace(**vars(CONFIG), use_sliding_window=True)
+    with parts.stages:
+        parts.modules["lm"](x())                                      # forward needs no cache

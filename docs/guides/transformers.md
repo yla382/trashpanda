@@ -79,7 +79,8 @@ The plan summary shows it.
   tokens are more than `max_batch * max_context`. A call that goes around `generate()`, such as a forward pass with a cache of
   your own, is not checked.
 * A model whose layers do not all keep a full key and a value for each token (sliding window, linear attention, compressed
-  keys) is refused with `NotImplementedError` when `max_context` is given, because its cache is not sized yet.
+  keys) is refused with a `NotImplementedError` when `max_context` is given, because its cache is not sized yet. The message says
+  which layout it is.
 * Without `max_context` nothing is kept for the cache and `generate()` is not checked, as before.
 
 ## Faster streaming with pinned memory

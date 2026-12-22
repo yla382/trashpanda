@@ -33,9 +33,13 @@ def test_missing_numbers_fall_back_and_a_text_config_is_found():
 
 
 def test_layouts_that_are_not_sized_are_refused_and_an_unreadable_config_too():
-    for extra in ({"layer_types": ["full_attention", "linear_attention"]}, {"use_sliding_window": True}, {"kv_lora_rank": 512}):
-        with pytest.raises(NotImplementedError):
+    for extra, said in (({"layer_types": ["full_attention", "linear_attention"]}, "layer_types: full_attention, linear_attention"),
+                        ({"use_sliding_window": True}, "sliding window"),
+                        ({"kv_lora_rank": 512}, "compressed keys")):
+        with pytest.raises(NotImplementedError, match="cannot be sized") as refused:
             kv_cache_bytes(SimpleNamespace(**vars(QWEN3), **extra), 10)
+        assert said in str(refused.value)
+        assert "max_context" not in str(refused.value)                 # the staged path has no such argument
     with pytest.raises(ValueError):
         kv_cache_bytes(SimpleNamespace(), 10)
 

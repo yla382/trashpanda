@@ -56,13 +56,13 @@
 - Stores a model as fp8 when it would otherwise stream ✅
 - An experimental `--branches` mode that answers some messages as several parts at once ✅
 
-## Milestone 8: Text generation in staged diffusers pipelines - In progress
+## Milestone 8: Text generation in staged diffusers pipelines (0.4.4 to 0.4.7) - Completed
 
 - A staged component that is called through `generate()` is loaded for the whole call and released after it ✅
 - Room for the KV cache is reserved from the prompt length plus `max_new_tokens`, using the sizing `TrashPandaModel` already has ✅
 - Pipelines that use `generate()` only optionally (for example `ltx2`, where prompt enhancement is a flag) run with the feature off, and the limitations say so ✅
 - One real pipeline from the list (`flux2`, `ltx2`, `glm_image`, `longcat_image`, `qwenimage_layered`, `kandinsky6`, `ernie_image`) is run end to end with generation on ✅
-- Cache layouts that cannot be sized (sliding window, compressed keys) are refused with a clear message
+- Cache layouts that cannot be sized (sliding window, compressed keys) are refused with a clear message ✅
 
 ## Milestone 9: Closing the limits of the two wrappers - Planned
 
