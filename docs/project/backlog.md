@@ -117,6 +117,12 @@ These apply to both wrappers.
 * **Weights must be safetensors.** For a diffusers pipeline, in the layout of a `from_pretrained` folder (one file or shards with
   an index, with or without a variant such as `fp16`). For a `transformers` model, called `model`: one file, or shards with an
   index, of one variant. Other names, `.bin` and GGUF files are not read
+* **A repo id with `local_files_only=True`** asks `snapshot_download` for the cached snapshot whole. With the `huggingface_hub`
+  of the benchmark container, a snapshot that lacks files the wrappers never fetch (`.gitattributes`, `README.md`) is called
+  incomplete, and the wrapper raises an `OSError` where the folder of the same snapshot loads fine. It was seen on
+  `hf-internal-testing/tiny-sd3-pipe` (a cache entry from outside the wrapper's own fetch); whether a snapshot that the wrapper
+  fetched itself does the same is not checked. Pass the folder of the snapshot until it is fixed. A fix would look for the snapshot
+  in the cache and check only the files that are needed
 * **Conversions that renaming cannot do.** A file whose layers the model's library would fuse or split (a fused `qkv`, experts that
   are merged) is refused, and `NameMismatch` lists the tensors and nothing is loaded. `transformers` has the operations for them
   (`WeightConverter`), and they could be applied one tensor at a time while the weights stream in.

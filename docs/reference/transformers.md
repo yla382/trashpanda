@@ -15,7 +15,7 @@ attribute (see [below](#the-model-after-loading)). It calls [`prepare()`](#prepa
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `model_class` | | a model class of `transformers` (`LlamaForCausalLM`) or an auto class (`AutoModelForCausalLM`) |
+| `model_class` | `None` | a model class of `transformers` (`LlamaForCausalLM`) or an auto class (`AutoModelForCausalLM`). It can be left out, and the source given alone (`from_pretrained("owner/name")`, or `source=`): the class is then the first of `architectures` in `config.json`, looked up in `transformers`. A class that is given is used as it is. `ValueError` when the config names no class or one `transformers` does not have; `TypeError` when the source is missing or the first argument is not a class and a second is given |
 | `source` | | a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`). A folder that exists is used as a folder |
 | `variant` | `None` | `"fp16"` and so on, for the weights that are fetched and read |
 | `compute_dtype` | `"bf16"` | the dtype the blocks are expanded to and run in |
@@ -46,7 +46,7 @@ Everything that needs no weights. Returns a `Prepared` (`trash_panda.common.prep
 the meta device, real buffers, `dtype` and `device` set), `path` (the weight file or its index), `key_map`, `kept` (the
 buffers that the file has nothing for), `ties` (the groups of tied weights), `pairing`, `folder`, `device` and `dtype`.
 
-It takes the arguments of `from_pretrained()` that concern the source, the dtype and the names, and two more:
+It takes the arguments of `from_pretrained()` that concern the source, the dtype and the names (`model_class` can be left out here too), and two more:
 
 | Parameter | Default | Meaning |
 |---|---|---|

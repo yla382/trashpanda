@@ -1,6 +1,6 @@
 # Running a transformers model
 
-`TrashPandaModel.from_pretrained()` takes a `transformers` model class (or an auto class) and a source, and returns that
+`TrashPandaModel.from_pretrained()` takes a source, and a `transformers` model class (or an auto class) unless the config names it, and returns that
 model with its weights streamed through the GPU: it is built without weights in memory, planned from the checkpoint's sizes
 and the memory that is free, and its repeating blocks move through the GPU as the model runs. It needs `transformers`,
 which is not a dependency of trash-panda.
@@ -24,7 +24,12 @@ print(tokenizer.decode(output[0]))
 model.trash_panda.release()                                           # gives the memory back; the model cannot run after it
 ```
 
-The result is an instance of the model class you passed. `model.dtype` and `model.device` answer the dtype the blocks run in
+The class can be left out: `TrashPandaModel.from_pretrained("Qwen/Qwen3-8B")` builds the class that the first of `architectures`
+in the model's `config.json` names (`Qwen3ForCausalLM`), looked up in `transformers`. A class you pass is used as it is. When the
+config names no class, or one that `transformers` does not have (code that comes with the model, which trash-panda does not
+run), the call raises a `ValueError` that says to pass the class.
+
+The result is an instance of the model class you passed, or the one the config names. `model.dtype` and `model.device` answer the dtype the blocks run in
 and the device they run on, so `generate()` puts its inputs where the model runs. `model.trash_panda` holds the plan
 (`plan`), the offload handle (`handle`), the load report (`report`), the pairing of names (`pairing`) and `release()`.
 

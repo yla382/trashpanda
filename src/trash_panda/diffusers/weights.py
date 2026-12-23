@@ -5,7 +5,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, Tuple, Union
+from typing import Dict, Optional, Tuple, Union
+
+
+def read_pipeline_class_name(folder: Union[str, Path]) -> Optional[str]:
+    """The `_class_name` of a diffusers pipeline folder's `model_index.json` (`"StableDiffusion3Pipeline"`), or None when it
+    names none."""
+    folder = Path(folder)
+    try:
+        index = json.loads((folder / "model_index.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no model_index.json in {folder}: it is not a diffusers pipeline folder") from None
+    name = index.get("_class_name")
+    return name if isinstance(name, str) else None
 
 
 def read_model_index(folder: Union[str, Path]) -> Dict[str, Tuple[str, str]]:

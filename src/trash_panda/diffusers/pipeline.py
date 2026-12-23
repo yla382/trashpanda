@@ -1,6 +1,7 @@
 """A diffusers pipeline whose large components run in stages: `TrashPandaDiffusionPipeline.from_pretrained(PipelineClass, folder)`.
 
     pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusion3Pipeline, "sd3-medium/", variant="fp16")
+    pipe = TrashPandaDiffusionPipeline.from_pretrained("sd3-medium/", variant="fp16")     # the class is the one model_index.json names
     image = pipe("a raccoon").images[0]
 
 The result is an instance of a subclass of `PipelineClass` (same name, same `isinstance` answers), so that everything else of the
@@ -24,6 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import torch
 import torch.nn as nn
 
+from ..common.classes import named_class, split_class_and_source
 from ..common.meta import build_empty, empty_weights
 from ..common.prepare import prepare_model
 from ..common.weights import find_weights
@@ -32,7 +34,7 @@ from ..transformers import TrashPandaModel
 from .hub import resolve_source
 from .renames import diffusers_renames
 from .stages import Component, Stages
-from .weights import read_model_index
+from .weights import read_model_index, read_pipeline_class_name
 
 _STAGED_CLASSES: Dict[type, type] = {}
 _PRELOAD_KEYS = ("ram", "vram")
@@ -248,7 +250,8 @@ class TrashPandaDiffusionPipeline:
     """Loads a diffusers pipeline so that its large components run in stages (see the module's description)."""
 
     @classmethod
-    def from_pretrained(cls, pipeline_class: type, source: Union[str, Path], *, offload: Optional[Sequence[str]] = None,
+    def from_pretrained(cls, pipeline_class: Optional[type] = None, source: Union[None, str, Path] = None, *,
+                        offload: Optional[Sequence[str]] = None,
                         order: Optional[Sequence[str]] = None, plans: Optional[Mapping[str, Mapping[str, Any]]] = None,
                         preload: Optional[Mapping[str, bool]] = None, variant: Optional[str] = None,
                         compute_dtype: Any = "bf16", device: Union[None, str, torch.device] = None,
@@ -256,6 +259,10 @@ class TrashPandaDiffusionPipeline:
                         cache_dir: Union[None, str, Path] = None, local_files_only: bool = False, **kwargs):
         """The pipeline in `source`, an instance of a subclass of `pipeline_class`.
 
+        pipeline_class   the class of `diffusers` to build. It can be left out: `from_pretrained("owner/name")` builds the class
+                  that `_class_name` in the folder's `model_index.json` names, looked up in `diffusers`. A class that is given
+                  is used as it is, also when it is not the one the folder names. A class that `diffusers` does not have (one
+                  that comes with the model) is not run: pass the class
         source    a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`) that is fetched into the Hub's cache,
                   the files that are needed only. A folder that exists is used as a folder
         hub       None decides as above; True means a repo id even if a folder of that name exists, False a folder only
@@ -276,12 +283,16 @@ class TrashPandaDiffusionPipeline:
                   `low_cpu_mem_usage` is False unless you say otherwise: diffusers needs accelerate for it and prints a
                   warning without, and it concerns only what diffusers loads itself (the tokenizers, the scheduler and the
                   components that are not staged), not the staged models"""
+        pipeline_class, source = split_class_and_source(pipeline_class, source, what="TrashPandaDiffusionPipeline.from_pretrained()")
         preload = dict(preload or {})
         unknown = [key for key in preload if key not in _PRELOAD_KEYS]
         if unknown:
             raise ValueError(f"preload has {unknown}; the keys are {list(_PRELOAD_KEYS)}")
         folder = resolve_source(source, hub=hub, variant=variant, revision=revision, token=token, cache_dir=cache_dir,
                                 local_files_only=local_files_only)
+        if pipeline_class is None:
+            pipeline_class = named_class("diffusers", read_pipeline_class_name(folder), what="TrashPandaDiffusionPipeline",
+                                         where="model_index.json")
         components = staged_components(pipeline_class, folder, offload=offload, order=order, plans=plans, variant=variant,
                                        compute_dtype=compute_dtype, device=device)
         given = [name for name in components if name in kwargs]

@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.8] - 2026-12-22
+### Added
+- The class argument of `TrashPandaDiffusionPipeline.from_pretrained()`, `TrashPandaModel.from_pretrained()` and `TrashPandaModel.prepare()` can be left out: `from_pretrained("owner/name")` (or `source=`) builds the class that the model's own files name. For a diffusion model pipeline it is `_class_name` in `model_index.json`, looked up in `diffusers`; for a `transformers` model it is the first of `architectures` in `config.json`, looked up in `transformers`. A class that is given is used as it is, as before, so `from_pretrained(Class, source)` works unchanged and can name another class than the folder does
+- A folder that names no class, or one that the library does not have (a class that comes with the model: code that trash-panda does not run), raises a `ValueError` that says to pass the class, before anything is staged or read. A source that is missing, or a first argument that is not a class followed by a second argument, raises a `TypeError`
+- `trash_panda.common.classes` (`split_class_and_source()`, `named_class()`) and `read_pipeline_class_name()` in `trash_panda.diffusers.weights`
+- Tests: `tests/common/test_classes.py`, `tests/transformers/test_model_class.py` and `tests/diffusers/test_class_from_model.py` (the class that the folder names is built, also with `source=`; a given class wins whatever the folder names; no class, an unknown name and a name that is not a class are refused with the hint; the `TypeError` cases)
+
+### Changed
+- `pipeline_class` and `model_class` are `None` by default, and `source` is the second argument as before. Docs: the README, the two guides and the two references, the backlog (offline use of a repo id), milestone 9 (the first point is done)
+
+### Notes
+- Run once on a real model in the benchmark container (a single run on the RTX 5070 Ti at 7.83 GiB free VRAM, not a benchmark): Qwen2.5-3B-Instruct with no class built `Qwen2ForCausalLM`, and its 24 greedy tokens for each of two prompts were the same as with `AutoModelForCausalLM` given (`class_from_model_check.py` and `results/class-from-model/` in `trashpanda-benchmarking`). No diffusion model pipeline was run: the diffusers side is covered by the tests with stand-in classes
+- A repo id with `local_files_only=True` fails when the cached snapshot lacks files that the wrappers never fetch (`.gitattributes`, `README.md`); it is in the backlog, and the folder of the snapshot works
+- Tests: 1372 passed and 97 skipped on the CPU (torch 2.8.0, CPU build, with `PYTHONPATH=src`)
+
 ## [0.4.7] - 2026-12-22
 ### Added
 - A staged diffusion model pipeline component whose KV cache cannot be sized (sliding-window layers, linear attention, compressed keys) is refused when its `generate()` is called, before anything is loaded: `Stages` raises a `NotImplementedError` that names the component and the layout (`generate() of the component 'x' was refused before anything was loaded: the KV cache of this model cannot be sized: it uses a sliding window ...`). Its `forward()` calls still run, and a pipeline that never calls `generate()` on it is not affected

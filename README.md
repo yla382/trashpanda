@@ -147,6 +147,9 @@ output = model.generate(**inputs, max_new_tokens=40)
 print(tokenizer.decode(output[0]))
 ```
 
+The class can be left out: `TrashPandaModel.from_pretrained("Qwen/Qwen3-8B")` builds the class that the model's `config.json`
+names (`Qwen3ForCausalLM`).
+
 ### A diffusers pipeline
 
 The large components (text encoders, the denoiser, the VAE) run in stages, one at a time, with no other setup:
@@ -159,6 +162,8 @@ pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "s
                                                    variant="fp16")      # or a folder: "/models/sdxl-base"
 image = pipe("a raccoon in a yellow raincoat").images[0]
 ```
+
+The class can be left out here too: the one that `_class_name` in `model_index.json` names is used.
 
 `diffusers` and `transformers` are not dependencies of trash-panda: install the ones you need. Options are in the guides for
 [diffusers](https://yla382.github.io/trashpanda/guides/diffusers/) and

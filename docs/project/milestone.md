@@ -64,9 +64,9 @@
 - One real pipeline from the list (`flux2`, `ltx2`, `glm_image`, `longcat_image`, `qwenimage_layered`, `kandinsky6`, `ernie_image`) is run end to end with generation on ✅
 - Cache layouts that cannot be sized (sliding window, compressed keys) are refused with a clear message ✅
 
-## Milestone 9: Closing the limits of the two wrappers - Planned
+## Milestone 9: Closing the limits of the two wrappers - In progress
 
-- `TrashPandaDiffusionPipeline` and `TrashPandaModel` pick the pipeline or model class from the model (`model_index.json`, the config), so the class argument can be left out
+- `TrashPandaDiffusionPipeline` and `TrashPandaModel` pick the pipeline or model class from the model (`model_index.json`, the config), so the class argument can be left out ✅
 - A component used twice in one pipeline call stays loaded between the two uses
 - `TrashPandaModel` works with `pipeline()` and `model.to(...)`: the device has an index, and `to()` only warns
 - ComfyUI `int8_tensorwise` files are read through both wrappers

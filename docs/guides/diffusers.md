@@ -1,6 +1,6 @@
 # Running a diffusers pipeline
 
-`TrashPandaDiffusionPipeline.from_pretrained()` takes a `diffusers` pipeline class and a source, and returns a pipeline of that
+`TrashPandaDiffusionPipeline.from_pretrained()` takes a source, and a `diffusers` pipeline class unless the folder names it, and returns a pipeline of that
 class whose large components run in stages. It needs `diffusers` and, for the pipelines with a transformers text
 encoder, `transformers`; neither is a dependency of trash-panda.
 
@@ -16,6 +16,12 @@ image.save("out.png")
 
 With no other arguments, the plan comes from the free memory of the machine. The result is an instance of a subclass of
 the class you passed, with the same name, so `isinstance` checks and the other methods of the pipeline work as before.
+
+The class can be left out: `TrashPandaDiffusionPipeline.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0")` builds
+the class that `_class_name` in the folder's `model_index.json` names (`StableDiffusionXLPipeline`), looked up in `diffusers`.
+A class you pass is used as it is, so give one when you want another than the folder names (an image-to-image pipeline for a
+folder saved as a text-to-image one). When the folder names no class, or names one that `diffusers` does not have (a pipeline
+that comes with the model, which trash-panda does not run), the call raises a `ValueError` that says to pass the class.
 
 ## The source: the Hub or a folder
 

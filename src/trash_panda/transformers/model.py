@@ -1,6 +1,7 @@
 """A transformers model that runs with its weights streamed: `TrashPandaModel.from_pretrained(ModelClass, source)`.
 
     model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "Qwen/Qwen3-8B")
+    model = TrashPandaModel.from_pretrained("Qwen/Qwen3-8B")        # the class is the one config.json names
     out = model.generate(**inputs)
 
 The result is an ordinary instance of the model class. It is built from its config without weights in memory, its weights are
@@ -27,14 +28,16 @@ from ..common.from_transformers import library_renames
 from ..common.meta import build_empty, place_buffers, tie_parameters
 from ..common.names import check_supported
 from ..common.prepare import Prepared, prepare_model
+from ..common.classes import named_class, split_class_and_source
 from ..common.weights import find_weights
 from ..offload import Checkpoint, install_offload, parse_bytes, parse_dtype, plan, release, stream_load
 from .kv_cache import guard_generate, kv_cache_bytes
 from .source import resolve_model_source
 
 
-def _config(model_class: type, folder: Path):
-    """The config in `folder`: the config class of a model class, or the one that the config names (auto classes)."""
+def _config(model_class: Optional[type], folder: Path):
+    """The config in `folder`: the config class of a model class, or the one that the config names (auto classes, and no
+    class at all)."""
     config_class = getattr(model_class, "config_class", None)
     if config_class is None:
         from transformers import AutoConfig
@@ -43,11 +46,18 @@ def _config(model_class: type, folder: Path):
     return config_class.from_pretrained(str(folder))
 
 
+def _architecture_class(config) -> type:
+    """The class of `transformers` that the first of the `architectures` of a config names (`Qwen3ForCausalLM`)."""
+    names = getattr(config, "architectures", None) or [None]
+    return named_class("transformers", names[0], what="TrashPandaModel", where="config.json (architectures)")
+
+
 class TrashPandaModel:
     """Loads a transformers model so that its blocks stream through the GPU (see the module's description)."""
 
     @classmethod
-    def prepare(cls, model_class: type, source: Union[str, Path], *, weights: Union[None, str, Path] = None,
+    def prepare(cls, model_class: Optional[type] = None, source: Union[None, str, Path] = None, *,
+                weights: Union[None, str, Path] = None,
                 variant: Optional[str] = None, compute_dtype: Any = "bf16", device: Union[None, str, torch.device] = None,
                 key_map=None, always_pair: bool = True, hub: Optional[bool] = None, revision: Optional[str] = None,
                 token: Optional[str] = None, cache_dir: Union[None, str, Path] = None,
@@ -55,6 +65,7 @@ class TrashPandaModel:
         """Everything that needs no weights: the empty model, the checked pairing of names, the kept buffers and the ties.
         Returns a Prepared (see common/prepare.py), which load() reads into the model.
 
+        model_class   the class to build; it can be left out (see from_pretrained())
         source    a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`) that is fetched into the Hub's cache, the
                   files that are needed only. A folder that exists is used as a folder
         weights   the weight file or index to read, when the caller has found it (default: found in `source`, see find_weights())
@@ -63,9 +74,12 @@ class TrashPandaModel:
 
         Raises NameMismatch when the names of the file and the model cannot be paired, and NotImplementedError for weights in a
         format that is not read yet (quantized models)."""
+        model_class, source = split_class_and_source(model_class, source, what="TrashPandaModel")
         folder = resolve_model_source(source, hub=hub, variant=variant, revision=revision, token=token, cache_dir=cache_dir,
                                       local_files_only=local_files_only)
         config = _config(model_class, folder)
+        if model_class is None:
+            model_class = _architecture_class(config)
         check_supported((), getattr(config, "quantization_config", None))
         path = Path(weights) if weights is not None else find_weights(folder, variant, stems=("model",))
         check_supported(Checkpoint(path).keys())
@@ -121,7 +135,8 @@ class TrashPandaModel:
         return model
 
     @classmethod
-    def from_pretrained(cls, model_class: type, source: Union[str, Path], *, variant: Optional[str] = None,
+    def from_pretrained(cls, model_class: Optional[type] = None, source: Union[None, str, Path] = None, *,
+                        variant: Optional[str] = None,
                         compute_dtype: Any = "bf16", device: Union[None, str, torch.device] = None, key_map=None,
                         order: Optional[Sequence[str]] = None, order_file_destination: Union[None, str, Path] = None,
                         hub: Optional[bool] = None, revision: Optional[str] = None, token: Optional[str] = None,
@@ -130,6 +145,10 @@ class TrashPandaModel:
                         fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None, **plan_options):
         """The model in `source`, an instance of `model_class` (a class of transformers or an auto class), loaded and ready.
 
+        model_class   the class to build. It can be left out: `from_pretrained("Qwen/Qwen3-8B")` builds the class that the first
+                  of `architectures` in the model's `config.json` names (`Qwen3ForCausalLM`), looked up in `transformers`. A
+                  class that is given is used as it is. A class that `transformers` does not have (code that comes with the
+                  model) is not run: pass the class
         source    a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`) that is fetched into the Hub's cache, the
                   files that are needed only. A folder that exists is used as a folder
         hub, revision, token, cache_dir, local_files_only   as for TrashPandaDiffusionPipeline.from_pretrained()

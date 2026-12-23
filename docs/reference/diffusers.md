@@ -15,7 +15,7 @@ built from their configs with no weights in memory, and the other components loa
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `pipeline_class` | | the `diffusers` pipeline class, for example `StableDiffusionXLPipeline` |
+| `pipeline_class` | `None` | the `diffusers` pipeline class, for example `StableDiffusionXLPipeline`. It can be left out, and the source given alone (`from_pretrained("owner/name")`, or `source=`): the class is then the one that `_class_name` in `model_index.json` names, looked up in `diffusers`. A class that is given is used as it is. `ValueError` when the folder names no class or one `diffusers` does not have; `TypeError` when the source is missing or the first argument is not a class and a second is given |
 | `source` | | a folder on disk, or a Hugging Face Hub repo id (`"owner/name"`). A folder that exists is used as a folder |
 | `offload` | `None` | the names of the components to stage. `None` stages the models that `model_cpu_offload_seq` names and that have safetensors weights; one of them without weights is left to the normal loading, with a warning. With a list, a name that cannot be staged is an error |
 | `order` | `None` | the names in the order they run. `None` uses `model_cpu_offload_seq`. Needed when the pipeline class has none |
