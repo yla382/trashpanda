@@ -78,3 +78,4 @@
 - `max_context` and a staged `generate()` size the cache of a model with sliding-window layers, checked against the cache that `transformers` builds for a real model (linear attention and compressed keys stay refused)
 - Files whose layers the model's library fuses or splits (a fused `qkv`, merged experts) load: the conversions are applied one tensor at a time while the weights stream in
 - A repo id with `local_files_only=True` loads a cached snapshot that lacks files the wrappers never fetch (`.gitattributes`, `README.md`)
+- ControlNet, and other components nested inside a component, run in a staged pipeline next to the diffusion model

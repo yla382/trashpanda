@@ -103,9 +103,6 @@ the speed of the card's memory, so a token is still two to three times that floo
 `TrashPandaDiffusionPipeline` (see [running a diffusers pipeline](../guides/diffusers.md)) stages the components of a pipeline
 that are single forward passes: text encoders, the denoiser and the VAE. It has these limits:
 
-* **ControlNet and other components nested inside a component** are not staged. ControlNet is an extra network that steers a
-  diffusion model with a guide image (edges, pose, depth). It runs alongside the diffusion model at every denoising step, so
-  both models must be loaded at the same time
 * **Pipelines without a `model_cpu_offload_seq`** need `order=`, because the order of the components comes from it
 * **`pipe.to(...)` and `enable_model_cpu_offload()` / `enable_sequential_cpu_offload()`** are not supported on a staged
   pipeline: the first moves only the components that are not staged, and the other two raise an error
