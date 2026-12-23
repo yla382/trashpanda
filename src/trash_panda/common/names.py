@@ -79,6 +79,13 @@ def _prefix_rename(name: str, known: Iterable[str]) -> str:
     return name
 
 
+def _is_sibling(key: str, file_keys: Iterable[str]) -> bool:
+    """A tensor that belongs to another weight of the file and is read with it: the json of an int8 weight (`X.comfy_quant`)
+    and a scale (`X.weight_scale`, next to `X.weight`). The loader skips them the same way (see stream_load()), so they
+    fill nothing and are not reported as unused."""
+    return key.endswith(".comfy_quant") or (key.endswith("_scale") and key[: -len("_scale")] in file_keys)
+
+
 def pair_names(model_shapes: Mapping[str, Shape], file_shapes: Mapping[str, Shape], *,
                optional_shapes: Optional[Mapping[str, Shape]] = None, ties: Sequence[Sequence[str]] = (),
                renames: Optional[Mapping[str, str]] = None, converted: Optional[Mapping[str, str]] = None,
@@ -109,7 +116,7 @@ def pair_names(model_shapes: Mapping[str, Shape], file_shapes: Mapping[str, Shap
     claims: Dict[str, List[Tuple[str, bool]]] = {}                 # weight -> [(file key, found through a tied name)]
     unused: List[str] = []
     for key in sorted(file_shapes):
-        if key in converted:
+        if key in converted or _is_sibling(key, file_shapes):
             continue
         target = key
         if key_map is not None:
@@ -182,7 +189,6 @@ _UNSUPPORTED_SUFFIXES = {
     ".qzeros": "GPTQ or AWQ quantization",
     ".absmax": "bitsandbytes quantization",
     ".quant_map": "bitsandbytes quantization",
-    ".comfy_quant": "ComfyUI quantization (`comfy_quant`)",
 }
 
 

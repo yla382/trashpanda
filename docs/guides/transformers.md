@@ -141,9 +141,12 @@ first part of a name are paired. `key_map=` names tensors that none of this can 
 
 ## Formats
 
-Plain float weights (fp32, fp16, bf16) and fp8 with or without a scale per weight are read. Other formats are refused with
-a message before anything is loaded: a model with a `quantization_config` (GPTQ, AWQ, bitsandbytes and the like), and files with
-block-wise fp8 scales (`weight_scale_inv`) or ComfyUI quantization (`comfy_quant`).
+Plain float weights (fp32, fp16, bf16), fp8 with or without a scale per weight, and ComfyUI `int8_tensorwise` files (with or
+without ConvRot) are read. An int8 weight waits at one byte per value with its scale, and is expanded to the compute dtype one
+block at a time; a weight outside the repeating blocks (the embedding, the output layer) is expanded when it is loaded. Other
+formats are refused with a message: a model with a `quantization_config` (GPTQ, AWQ, bitsandbytes and the like) and files with
+block-wise fp8 scales (`weight_scale_inv`) before anything is loaded, and a ComfyUI format other than `int8_tensorwise` (for
+example nvfp4) by name when its weights are read.
 
 ## What to know
 

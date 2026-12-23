@@ -68,6 +68,6 @@
 
 - `TrashPandaDiffusionPipeline` and `TrashPandaModel` pick the pipeline or model class from the model (`model_index.json`, the config), so the class argument can be left out ✅
 - `TrashPandaModel` works with `pipeline()` and `model.to(...)`: the device has an index, and `to()` only warns ✅
-- ComfyUI `int8_tensorwise` files are read through both wrappers
+- ComfyUI `int8_tensorwise` files are read through both wrappers ✅
 - fp8 checkpoints with block-wise scales (`weight_scale_inv`, one scale per 128 x 128 block) are read
 - Checkpoints with the same file name no longer overwrite each other's order file when `order_file_destination` is shared

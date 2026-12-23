@@ -82,7 +82,7 @@ installs the hooks. Returns the model, with `model.trash_panda`. The arguments a
 | Raised | When |
 |---|---|
 | `NameMismatch` (`trash_panda.common.names`, a `ValueError`) | a weight of the model has no tensor in the file, a tensor has another shape than its weight, two tensors fill one weight, or a tensor would have to be fused or split. The message lists each problem |
-| `NotImplementedError` | the model has a `quantization_config`, or the file has weights in a format that is not read yet (`weight_scale_inv`, `qweight`, `qzeros`, `absmax`, `quant_map`, `comfy_quant`), or `max_context` is given and the model's KV cache cannot be sized (sliding window, linear attention, compressed keys; the message says which) |
+| `NotImplementedError` | the model has a `quantization_config`, or the file has weights in a format that is not read yet (`weight_scale_inv`, `qweight`, `qzeros`, `absmax`, `quant_map`), or the file has a ComfyUI weight in a format other than `int8_tensorwise` (named in the message; raised when the weights are read), or `max_context` is given and the model's KV cache cannot be sized (sliding window, linear attention, compressed keys; the message says which) |
 | `FileNotFoundError` | there are no safetensors weights called `model` (the message says what the folder has), or none of the `variant` that was asked for |
 | `ValueError` | `source` is neither a folder nor a repo id, `hub=False` was given for something that is not a folder, or the repo has only variants of its weights and none was asked for |
 | `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |

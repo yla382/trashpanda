@@ -198,7 +198,7 @@ trash-panda reads model weights from **safetensors** files, single or sharded.
 |---|---|---|
 | fp32, fp16, bf16 | Supported | Used as they are. Nothing is converted or quantized |
 | fp8, with a scale per weight (or none) | Supported | Stored at one byte per weight, so more of the model fits in fast memory |
-| ComfyUI int8 (`int8_tensorwise`, with or without ConvRot) | Supported through `stage()` and `Coordinator` | Stored at one byte per weight. Not yet through the `transformers` and `diffusers` wrappers |
+| ComfyUI int8 (`int8_tensorwise`, with or without ConvRot) | Supported | Stored at one byte per weight, through `stage()`, `Coordinator` and both wrappers. Another ComfyUI format (for example nvfp4) is refused by name |
 | fp8 with block-wise scales, GGUF, GPTQ, AWQ, bitsandbytes, 4-bit formats, `.bin` files | Not yet | See the [backlog](https://yla382.github.io/trashpanda/project/backlog/) |
 
 ## See what it is doing

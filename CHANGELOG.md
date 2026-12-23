@@ -3,6 +3,20 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.10] - 2026-12-23
+### Added
+- `TrashPandaModel`, and the `transformers` components of a diffusion model pipeline, read ComfyUI `int8_tensorwise` files, with or without ConvRot, as the core loader did since 0.3.4. The weights wait at one byte per value with their scale and are expanded one block at a time; a weight outside the blocks is expanded when it is loaded. The options of the `comfy_quant` json can be at the top level or in a nested `params` object
+- Tests: `tests/transformers/test_model_int8.py` (a file with and without ConvRot gives the output of the dense model that it expands to, the nested json, an int8 file under a prefix that the library takes off, streamed blocks that are compact again after a pass, another ComfyUI format refused by name, a diffusion model pipeline preparing an int8 component) and three cases in `tests/common/test_names.py` (the scale and json of an int8 weight are not reported, a scale with no weight next to it still is, an int8 weight under a renamed prefix)
+
+### Changed
+- `.comfy_quant` is no longer in the list of formats that `check_supported()` refuses. A ComfyUI format other than `int8_tensorwise` (for example nvfp4) is refused by name, with a `NotImplementedError`, when its weights are read, which is after the plan and not before anything is loaded as the other refusals are
+- The pairing leaves out the `X.comfy_quant` and `X.weight_scale` tensors that belong to `X.weight`, as the loader does, so `Pairing.unused` and the summary no longer count them as tensors that fill nothing (the `_scale` tensors of scaled fp8 weights are left out the same way). Docs: the README, the transformers guide and reference, the model wrappers design page, milestone 9 (the third point is done)
+
+### Notes
+- Single runs, not benchmarks. Tiny synthetic files (a random 2-layer Qwen2, int8 with ConvRot and a scale per row, int8 with a scalar scale and no rotation, and the nested json; `make_tiny_int8.py` and `int8_wrappers_check.py` in `trashpanda-benchmarking`): before the change both wrappers refused all three with the `comfy_quant` error, after it the logits differed from the dense model that the file expands to by at most 2e-7 (`results/int8-wrappers-baseline/`, `-lifted/`, `-quiet/`)
+- Not run: a real ComfyUI file through a wrapper as part of the release checks, a model of `diffusers` (a component that comes from `diffusers` goes through `prepare_model()`, which never refused these files), and a diffusion model pipeline with an int8 component loaded by its stages. The layout of the synthetic files follows the documentation and the tests of the library, not a real ComfyUI file
+- Tests: 1404 passed and 97 skipped on the CPU (torch 2.8.0, CPU build, with `PYTHONPATH=src`)
+
 ## [0.4.9] - 2026-12-23
 ### Added
 - `pipeline()` of `transformers` works with a `TrashPandaModel` and leaves its plan alone. `model.device` names a CUDA device with its index (`cuda:0`, the current device when none was given), the device that `pipeline()` picks, so `Pipeline.__init__` finds the model in place and does not call `model.to()` (it compares `model.device != self.device`; `torch.device("cuda") != torch.device("cuda:0")`, which is why it did before)

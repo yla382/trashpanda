@@ -71,6 +71,26 @@ def test_every_problem_is_listed_in_one_message():
     assert "another shape" in str(err.value) and "not in the file" in str(err.value)
 
 
+# -- the tensors of a ComfyUI int8 weight
+
+def test_the_scale_and_the_json_of_an_int8_weight_fill_nothing_and_are_not_reported():
+    file = shapes("a.w", "a.w_scale", "a.comfy_quant", "b.w")
+    pairing = pair_names(shapes("a.w", "b.w"), file)
+    assert pairing.names == {"a.w": "a.w", "b.w": "b.w"} and pairing.unused == []
+    assert "fill nothing" not in pairing.summary()
+
+
+def test_a_scale_that_has_no_weight_next_to_it_is_still_reported():
+    pairing = pair_names(shapes("a.w"), shapes("a.w", "x_scale", "other.w_scale"))
+    assert pairing.unused == ["other.w_scale", "x_scale"]
+
+
+def test_an_int8_weight_under_a_renamed_prefix_is_paired_with_its_scale_and_json_left_out():
+    file = shapes("text_model.a.w", "text_model.a.w_scale", "text_model.a.comfy_quant")
+    pairing = pair_names(shapes("a.w"), file)
+    assert pairing.renamed == {"text_model.a.w": "a.w"} and pairing.unused == []
+
+
 # -- ties
 
 TIES = [["embed.w", "head.w"]]
@@ -156,7 +176,7 @@ def test_float_weights_and_a_missing_quantization_config_are_supported():
     check_supported([], {})
 
 
-@pytest.mark.parametrize("key", ["l.qweight", "l.qzeros", "l.absmax", "l.quant_map", "l.weight_scale_inv", "l.comfy_quant"])
+@pytest.mark.parametrize("key", ["l.qweight", "l.qzeros", "l.absmax", "l.quant_map", "l.weight_scale_inv"])
 def test_weights_in_a_format_that_is_not_read_are_refused_with_the_key(key):
     with pytest.raises(NotImplementedError, match=key):
         check_supported(["a.weight", key])

@@ -82,9 +82,12 @@ neither checked nor passed through the library's rules.
 
 ## Formats
 
-Plain float weights (fp32, fp16, bf16) and fp8 with or without a scale per weight are read. Before any pairing, the weights of a
-`transformers` model are refused with a message when the model has a `quantization_config`, or the file has block-wise fp8 scales,
-GPTQ or AWQ tensors, bitsandbytes tensors or ComfyUI quantization.
+Plain float weights (fp32, fp16, bf16), fp8 with or without a scale per weight, and ComfyUI `int8_tensorwise` weights (with or
+without ConvRot) are read. Before any pairing, the weights of a `transformers` model are refused with a message when the model has
+a `quantization_config`, or the file has block-wise fp8 scales, GPTQ or AWQ tensors or bitsandbytes tensors. The `X.weight_scale`
+and `X.comfy_quant` tensors of an int8 weight belong to `X.weight`: the pairing leaves them out (the loader reads them with the
+weight), so they are not reported as tensors that fill nothing. A ComfyUI format other than `int8_tensorwise` is refused by name
+when its weights are read.
 
 ## What is taken from the libraries
 
