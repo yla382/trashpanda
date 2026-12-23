@@ -52,6 +52,7 @@ It takes the arguments of `from_pretrained()` that concern the source, the dtype
 |---|---|---|
 | `weights` | `None` | the weight file or index to read, when the caller has found it (default: found in `source`: `model.safetensors` or its shards, of the variant) |
 | `always_pair` | `True` | `False` skips the pairing and the check when the file already has every parameter of the model under its own name |
+| `standalone` | `True` | `True` for a model that goes back to the caller: its `device` has an index and its `to()` moves nothing. `False` for a component of a pipeline, which keeps the device as given and its own `to()` (the diffusers wrapper passes `False`) |
 
 ## load
 
@@ -67,7 +68,8 @@ installs the hooks. Returns the model, with `model.trash_panda`. The arguments a
 
 | Name | What it is |
 |---|---|
-| `model.dtype`, `model.device` | the compute dtype and the device the blocks run on, whatever the parameters hold at the moment |
+| `model.dtype`, `model.device` | the compute dtype and the device the blocks run on, whatever the parameters hold at the moment. A CUDA device has its index (`cuda:0`, the current device when none was given) |
+| `model.to(...)` | moves and converts nothing. A call that asks for the device the model runs on (`cuda`, `cuda:0`, `0` for `cuda:0`) or its compute dtype does nothing and says nothing; another device or dtype does nothing and gives a `UserWarning`. Returns the model. `.cuda()`, `.cpu()`, `.half()` and `.float()` are not guarded |
 | `model.trash_panda.plan` | the [`Plan`](planning.md#plan-class) that was made |
 | `model.trash_panda.handle` | the [`OffloadHandle`](handles.md#offloadhandle) |
 | `model.trash_panda.report` | the [`LoadReport`](loading.md#loadreport) |
@@ -85,6 +87,6 @@ installs the hooks. Returns the model, with `model.trash_panda`. The arguments a
 | `ValueError` | `source` is neither a folder nor a repo id, `hub=False` was given for something that is not a folder, or the repo has only variants of its weights and none was asked for |
 | `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |
 | `ImportError` | `source` is a repo id and `huggingface_hub` is not installed |
-| `UserWarning` | the rules of `transformers` could not be used for the model (another version of the library), so only the model's own names and a differing first part of a name were paired |
+| `UserWarning` | the rules of `transformers` could not be used for the model (another version of the library), so only the model's own names and a differing first part of a name were paired; or `model.to()` was asked for a device or dtype other than the ones the model runs in, and did nothing |
 
 See the [backlog](../project/backlog.md#transformers-models) for what is not covered.

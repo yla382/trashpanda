@@ -30,7 +30,7 @@ config names no class, or one that `transformers` does not have (code that comes
 run), the call raises a `ValueError` that says to pass the class.
 
 The result is an instance of the model class you passed, or the one the config names. `model.dtype` and `model.device` answer the dtype the blocks run in
-and the device they run on, so `generate()` puts its inputs where the model runs. `model.trash_panda` holds the plan
+and the device they run on (a CUDA device with its index, `cuda:0`), so `generate()` puts its inputs where the model runs. `model.trash_panda` holds the plan
 (`plan`), the offload handle (`handle`), the load report (`report`), the pairing of names (`pairing`) and `release()`.
 
 ## The source: the Hub or a folder
@@ -148,6 +148,21 @@ block-wise fp8 scales (`weight_scale_inv`) or ComfyUI quantization (`comfy_quant
 ## What to know
 
 * The model is in evaluation mode, as after `from_pretrained()` of `transformers`.
-* `model.to(...)` and the `device=` argument of `pipeline()` of `transformers` are not handled yet: see the
-  [backlog](../project/backlog.md#transformers-models).
+* `model.to(...)` moves and converts nothing: the weights are placed by the plan (some stay in RAM and stream to the GPU as
+  they are needed), and moving them all would undo it. A call that asks for the device the model runs on or the dtype its blocks
+  run in does nothing and says nothing; a call that asks for another device or dtype does nothing and warns. Set the dtype and
+  the plan when you load (`compute_dtype=`, `max_vram=`, `resident_blocks=`, ...). `.cuda()`, `.cpu()`, `.half()` and `.float()`
+  are not guarded.
+* `pipeline()` of `transformers` can take the model, and the streaming stays as planned. `model.device` names the device with its
+  index (`cuda:0`), the one that `pipeline()` picks, so it has no reason to call `model.to()`:
+
+  ```python
+  from transformers import pipeline
+
+  pipe = pipeline("text-generation", model=model, tokenizer=tokenizer)
+  pipe("The secret to a good cake is", max_new_tokens=40, return_full_text=False)
+  ```
+
+  This was run on Qwen2.5-3B-Instruct for text generation, with `device` left out, `"cuda"` and `"cpu"` (the last one warns and
+  runs on the GPU as planned). Other tasks of `pipeline()` have not been run.
 * The first run writes the block order next to the weights (`<name>_order.json`), so later runs know it.

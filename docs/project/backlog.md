@@ -28,6 +28,16 @@ What trash-panda does not do yet, grouped by subject. Nothing here is promised o
   model that has never run without calling it. It fails on code that is not plain (helper methods, dynamic
   dispatch, branches that depend on the inputs), and a wrong order is prefetched with confidence, which is worse
   than the definition order. `record_order()` calls the model on the meta device instead and sees the real order
+* **Keeping a component loaded between two uses in one pipeline call** (a VAE that encodes the input image and decodes the result,
+  with the denoiser in between). Today it is given back when the next component starts and loaded again for the second use.
+  Keeping it only pays when it costs the middle model nothing: if that model streams, every GB kept is streamed again on every
+  step, which is more than one reload. A rule could plan the middle model with the kept bytes reserved
+  (`Coordinator.stage(reserve_vram=)`) and keep the component only when that plan is the same without it. It should key on the
+  component, not on `encode` and `decode`, and the plan is made for the whole component, not for one method, so the blocks that
+  stay resident for the first use may not be the ones the second use runs. A component that `generate()` calls is given back when
+  the call returns, so two `generate()` calls in a row reload it too. Not measured: the time of the second load, and how many
+  resident blocks both uses run. A small VAE may reload fast enough that this is not worth building. It needs a design and a
+  measurement on a real image-to-image pipeline first
 * **Cheaper expansion.** Reusing preallocated buffers instead of creating new tensors for every weight on every pass, and the
   int8 expansion (a float32 pass, and with ConvRot a Hadamard product), whose cost was not measured and which `fused_expand` does
   not cover

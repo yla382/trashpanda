@@ -172,7 +172,7 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
         dtype = parse_dtype(options["compute_dtype"]) or torch.bfloat16
         if models_library[name] == "transformers":       # the wrapper for transformers models: everything but the loading
             prepared = TrashPandaModel.prepare(models[name], folder / name, weights=path, compute_dtype=dtype, device=device,
-                                               always_pair=False)
+                                               always_pair=False, standalone=False)
         else:
             prepared = prepare_model(_placeholder(models[name], folder / name), path, device=device, dtype=dtype,
                                      renamer=_diffusers_renamer if models_library[name] == "diffusers" else None,

@@ -29,6 +29,7 @@ from ..common.meta import build_empty, place_buffers, tie_parameters
 from ..common.names import check_supported
 from ..common.prepare import Prepared, prepare_model
 from ..common.classes import named_class, split_class_and_source
+from ..common.shim import with_device_index
 from ..common.weights import find_weights
 from ..offload import Checkpoint, install_offload, parse_bytes, parse_dtype, plan, release, stream_load
 from .kv_cache import guard_generate, kv_cache_bytes
@@ -61,7 +62,7 @@ class TrashPandaModel:
                 variant: Optional[str] = None, compute_dtype: Any = "bf16", device: Union[None, str, torch.device] = None,
                 key_map=None, always_pair: bool = True, hub: Optional[bool] = None, revision: Optional[str] = None,
                 token: Optional[str] = None, cache_dir: Union[None, str, Path] = None,
-                local_files_only: bool = False) -> Prepared:
+                local_files_only: bool = False, standalone: bool = True) -> Prepared:
         """Everything that needs no weights: the empty model, the checked pairing of names, the kept buffers and the ties.
         Returns a Prepared (see common/prepare.py), which load() reads into the model.
 
@@ -70,6 +71,10 @@ class TrashPandaModel:
                   files that are needed only. A folder that exists is used as a folder
         weights   the weight file or index to read, when the caller has found it (default: found in `source`, see find_weights())
         always_pair   False skips the pairing when the file already has every parameter of the model under its own name
+        standalone   True (the default) for a model that goes back to the caller: `model.device` names the CUDA device with its
+                  index (`cuda:0`, as `pipeline()` of transformers does, so that it does not call `model.to()` for a
+                  mismatch), and `model.to()` moves and converts nothing (it warns when it is asked for another device or
+                  dtype). False for a component of a pipeline, which keeps the device as given and its own `to()`
         The other arguments are those of from_pretrained().
 
         Raises NameMismatch when the names of the file and the model cannot be paired, and NotImplementedError for weights in a
@@ -84,10 +89,13 @@ class TrashPandaModel:
         path = Path(weights) if weights is not None else find_weights(folder, variant, stems=("model",))
         check_supported(Checkpoint(path).keys())
         device = torch.device(device) if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if standalone:
+            device = with_device_index(device)
         dtype = parse_dtype(compute_dtype) or torch.bfloat16
 
         model = build_empty(model_class, config)
         prepared = prepare_model(model, path, device=device, dtype=dtype, key_map=key_map, renamer=library_renames,
+                                 guard_to=standalone,
                                  always_pair=always_pair, folder=folder)
         if prepared.pairing is not None and prepared.pairing.renamed:
             print(f"trash-panda: {type(model).__name__}: {prepared.pairing.summary()}")

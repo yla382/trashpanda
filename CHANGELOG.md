@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.9] - 2026-12-23
+### Added
+- `pipeline()` of `transformers` works with a `TrashPandaModel` and leaves its plan alone. `model.device` names a CUDA device with its index (`cuda:0`, the current device when none was given), the device that `pipeline()` picks, so `Pipeline.__init__` finds the model in place and does not call `model.to()` (it compares `model.device != self.device`; `torch.device("cuda") != torch.device("cuda:0")`, which is why it did before)
+- `model.to(...)` of a `TrashPandaModel` moves and converts nothing: a call that asks for the device the model runs on or the dtype its blocks run in does nothing and says nothing, and a call that asks for another device or dtype does nothing and gives a `UserWarning` that says to set `compute_dtype=` and the plan arguments when the model is loaded. It returns the model. All forms of `nn.Module.to()` are read (`to(device)`, `to(dtype)`, `to(device, dtype)`, `to(tensor)`, the keyword forms, an integer for `cuda:N`)
+- `TrashPandaModel.prepare(..., standalone=True)`: `False` for a component of a pipeline, which keeps the device as given and its own `to()`. The diffusers wrapper passes `False`, so the `transformers` components of a diffusion model pipeline behave as before. `trash_panda.common.shim`: `with_device_index()` and the `guard_to` argument of `shim_module()` and `prepare_model()`
+- Tests: `tests/transformers/test_model_to.py` (the index of the current device; the same device and dtype in each form do nothing silently; another device or dtype warns and nothing moves; the model runs after an ignored `to()`; the index is matched; a module that is not guarded keeps its own `to()`; a model for the caller is guarded and a component is not) and `tests/diffusers/test_components_to.py`
+
+### Changed
+- Before, `pipeline("text-generation", model=model, ...)` called `model.to("cuda:0")`, which moved every weight of the model onto the GPU. Docs: the transformers guide ("What to know") and reference (`model.device`, `model.to(...)`, `standalone`, the warning), milestone 9 (the second point is done)
+
+### Notes
+- Run on Qwen2.5-3B-Instruct in the benchmark container on an RTX 5070 Ti, planned with `max_vram="3GB"` so that most blocks stream (86 parameters, 1.58 GiB, on the GPU and 348, 4.16 GiB, in RAM). Four single runs, not benchmarks, before and after (`pipeline_check.py`, `results/pipeline-check/` and `results/pipeline-check-after/` in `trashpanda-benchmarking`). Before: the default `pipeline()` and a direct `model.to("cuda")` moved all 5.75 GiB onto the GPU (free VRAM from 6.0 to 1.97 GiB) and the plan was defeated, `device="cpu"` moved every weight to the CPU and the call failed with a device mismatch. After: the default `pipeline()` called no `to()` and kept the plan (free VRAM 5.94 GiB before and after), `device="cuda"` and `model.to("cuda")` did nothing, `device="cpu"` warned once and did nothing, and all four gave the same text as `generate()`. A call that streams took about 5.7 s for 24 tokens
+- Not covered: `.cuda()`, `.cpu()`, `.half()` and `.float()` (they go through `nn.Module._apply`; nothing in the library calls them on the model). Not run: a model that is larger than the VRAM, tasks of `pipeline()` other than text generation, and more than one GPU (the plan reads GPU 0 whatever the index)
+- Tests: 1395 passed and 97 skipped on the CPU (torch 2.8.0, CPU build, with `PYTHONPATH=src`)
+
 ## [0.4.8] - 2026-12-22
 ### Added
 - The class argument of `TrashPandaDiffusionPipeline.from_pretrained()`, `TrashPandaModel.from_pretrained()` and `TrashPandaModel.prepare()` can be left out: `from_pretrained("owner/name")` (or `source=`) builds the class that the model's own files name. For a diffusion model pipeline it is `_class_name` in `model_index.json`, looked up in `diffusers`; for a `transformers` model it is the first of `architectures` in `config.json`, looked up in `transformers`. A class that is given is used as it is, as before, so `from_pretrained(Class, source)` works unchanged and can name another class than the folder does

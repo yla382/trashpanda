@@ -43,9 +43,11 @@ class Prepared:
 
 
 def prepare_model(model: nn.Module, path: Union[str, Path], *, device: torch.device, dtype: torch.dtype, key_map: Any = None,
-                  renamer: Optional[Renamer] = None, always_pair: bool = True, folder: Optional[Path] = None) -> Prepared:
+                  renamer: Optional[Renamer] = None, always_pair: bool = True, folder: Optional[Path] = None,
+                  guard_to: bool = False) -> Prepared:
     """The Prepared of `model` and the weights at `path`: `device` and `dtype` are where the model runs and the dtype its
-    blocks are expanded to (what `model.device` and `model.dtype` answer).
+    blocks are expanded to (what `model.device` and `model.dtype` answer). With `guard_to`, `model.to()` moves nothing: see
+    shim_module().
 
     The names are paired and checked (pair_model(): `renamer` gives the renames of the model's library, `key_map` is the
     caller's own and goes first), and a NameMismatch lists what does not fit. With `always_pair=False`, a file that already
@@ -58,6 +60,6 @@ def prepare_model(model: nn.Module, path: Union[str, Path], *, device: torch.dev
     names = pairing.key_map() if pairing is not None else None
     kept = buffers_to_keep(model, path, names)
     ties = tied_parameters(model)
-    shim_module(model, device, dtype)
+    shim_module(model, device, dtype, guard_to=guard_to)
     return Prepared(model=model, path=path, key_map=names, kept=kept, ties=ties, pairing=pairing, folder=folder,
                     device=device, dtype=dtype)
