@@ -29,6 +29,7 @@ import torch.nn as nn
 
 from . import config
 from . import trace as _trace
+from ..common.names import scale_key_of, weight_of_scale
 from .checkpoint import Checkpoint, name_resolver
 from .formats import (
     SCALE_SUFFIX,
@@ -37,6 +38,7 @@ from .formats import (
     cast_at_load,
     classify,
     expand,
+    is_block_scale,
     is_fp8,
     parse_comfy_quant,
     parse_dtype,
@@ -305,7 +307,7 @@ def stream_load(
         else:
             raw, scale = preloaded
         qinfo = quants.get(target)                          # not None for an int8 weight with a comfy_quant json
-        kind = classify(raw.dtype, has_scale, qinfo) if (raw.is_floating_point() or qinfo is not None) else None
+        kind = classify(raw.dtype, has_scale, qinfo, scale is not None and is_block_scale(raw.shape, scale.shape)) if (raw.is_floating_point() or qinfo is not None) else None
 
         if tier == "normal":
             tensor = expand(raw, scale, cdt, device, qinfo) if (raw.is_floating_point() or qinfo is not None) else raw.to(device)
@@ -344,7 +346,7 @@ def stream_load(
             if key.endswith(".comfy_quant"):
                 report.aux_keys += 1
                 continue
-            if key.endswith("_scale") and key[: -len("_scale")] in ck:
+            if weight_of_scale(key, ck) is not None:
                 continue                                    # a sibling scale, read together with its weight
             target = resolve(key)
             if target is None:
@@ -356,8 +358,9 @@ def stream_load(
 
             info = ck.info(key)
             tdtype = info.torch_dtype
-            scale_key = key + "_scale"
-            has_scale = scale_key in ck
+            found = scale_key_of(key, ck)
+            scale_key = found or key + "_scale"
+            has_scale = found is not None
             quant_key = key[: -len(".weight")] + ".comfy_quant" if key.endswith(".weight") else None
             if (tdtype is None or not tdtype.is_floating_point) and quant_key is not None and quant_key in ck:
                 # integer data with ComfyUI metadata: int8_tensorwise is read, any other format is refused by name

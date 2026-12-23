@@ -176,7 +176,7 @@ def test_float_weights_and_a_missing_quantization_config_are_supported():
     check_supported([], {})
 
 
-@pytest.mark.parametrize("key", ["l.qweight", "l.qzeros", "l.absmax", "l.quant_map", "l.weight_scale_inv"])
+@pytest.mark.parametrize("key", ["l.qweight", "l.qzeros", "l.absmax", "l.quant_map"])
 def test_weights_in_a_format_that_is_not_read_are_refused_with_the_key(key):
     with pytest.raises(NotImplementedError, match=key):
         check_supported(["a.weight", key])

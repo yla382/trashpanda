@@ -8,7 +8,7 @@ torch = pytest.importorskip("torch")
 
 from .tiny_model import Tiny  # noqa: E402
 from trash_panda.offload import Plan, install_offload, record_order, stream_load  # noqa: E402
-from trash_panda.offload.order_file import write_order  # noqa: E402
+from trash_panda.offload.order_file import order_path, write_order  # noqa: E402
 from trash_panda.offload.stage import _on_meta  # noqa: E402
 
 ALL = [f"blocks.{i}." for i in range(4)]
@@ -184,7 +184,7 @@ def test_the_destination_folder_is_created_and_used(tiny_checkpoint, tmp_path):
     _, path = tiny_checkpoint
     folder = tmp_path / "orders" / "here"
     record_order(_builder(Backwards), path, args=(_x(),), order_file_destination=folder)
-    assert _saved(folder / "tiny_order.json") == REVERSED
+    assert _saved(order_path(path, folder)) == REVERSED
     assert not _file(path).exists()
 
 

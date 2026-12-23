@@ -79,11 +79,31 @@ def _prefix_rename(name: str, known: Iterable[str]) -> str:
     return name
 
 
+SCALE_SUFFIXES = ("_scale", "_scale_inv")      # `X.weight_scale` (one scale per weight or per row), `X.weight_scale_inv` (one per block)
+
+
+def scale_key_of(key: str, file_keys) -> Optional[str]:
+    """The key of the scale tensor that belongs to the weight `key` (`X.weight_scale` or `X.weight_scale_inv`), or None.
+    `file_keys` is anything that `in` works on (a set, a Checkpoint)."""
+    for suffix in SCALE_SUFFIXES:
+        if key + suffix in file_keys:
+            return key + suffix
+    return None
+
+
+def weight_of_scale(key: str, file_keys) -> Optional[str]:
+    """The key of the weight that the scale tensor `key` belongs to, or None when `key` is not the scale of a weight of the file."""
+    for suffix in SCALE_SUFFIXES:
+        if key.endswith(suffix) and key[: -len(suffix)] in file_keys:
+            return key[: -len(suffix)]
+    return None
+
+
 def _is_sibling(key: str, file_keys: Iterable[str]) -> bool:
     """A tensor that belongs to another weight of the file and is read with it: the json of an int8 weight (`X.comfy_quant`)
-    and a scale (`X.weight_scale`, next to `X.weight`). The loader skips them the same way (see stream_load()), so they
-    fill nothing and are not reported as unused."""
-    return key.endswith(".comfy_quant") or (key.endswith("_scale") and key[: -len("_scale")] in file_keys)
+    and a scale (`X.weight_scale` or `X.weight_scale_inv`, next to `X.weight`). The loader skips them the same way (see
+    stream_load()), so they fill nothing and are not reported as unused."""
+    return key.endswith(".comfy_quant") or weight_of_scale(key, file_keys) is not None
 
 
 def pair_names(model_shapes: Mapping[str, Shape], file_shapes: Mapping[str, Shape], *,
@@ -184,7 +204,6 @@ def pair_model(model, path, *, key_map=None, renamer: Optional[Renamer] = None) 
 
 
 _UNSUPPORTED_SUFFIXES = {
-    ".weight_scale_inv": "fp8 with block-wise scales (`weight_scale_inv`)",
     ".qweight": "GPTQ or AWQ quantization",
     ".qzeros": "GPTQ or AWQ quantization",
     ".absmax": "bitsandbytes quantization",
@@ -192,16 +211,24 @@ _UNSUPPORTED_SUFFIXES = {
 }
 
 
+def _config_value(config: Any, name: str) -> Any:
+    return config.get(name) if isinstance(config, dict) else getattr(config, name, None)
+
+
 def check_supported(file_keys: Iterable[str], quantization_config: Any = None) -> None:
     """Stop with a clear message for weights in a format that trash-panda does not read yet: only ordinary float weights
-    (fp32, fp16, bf16) and fp8 with or without a scale per weight are. Raises NotImplementedError."""
+    (fp32, fp16, bf16) and fp8 with or without a scale (per weight, or per 128 x 128 block) are. A `quantization_config` of
+    `fp8` with `weight_block_size` [128, 128] is the block-wise fp8 file and is let through. Raises NotImplementedError."""
     if quantization_config:
-        method = quantization_config.get("quant_method") if isinstance(quantization_config, dict) else \
-            getattr(quantization_config, "quant_method", None)
-        raise NotImplementedError(f"this model is quantized ({method or 'quantization_config'}): trash-panda reads float "
-                                  "weights (fp32, fp16, bf16) and fp8 with a scale per weight, not other formats yet")
+        method = _config_value(quantization_config, "quant_method")
+        method = getattr(method, "value", method)
+        block = _config_value(quantization_config, "weight_block_size")
+        if not (method == "fp8" and block is not None and [int(b) for b in block] == [128, 128]):
+            raise NotImplementedError(f"this model is quantized ({method or 'quantization_config'}): trash-panda reads float "
+                                      "weights (fp32, fp16, bf16) and fp8 with a scale per weight or per 128 x 128 block, "
+                                      "not other formats yet")
     for key in file_keys:
         for suffix, what in _UNSUPPORTED_SUFFIXES.items():
             if key.endswith(suffix):
                 raise NotImplementedError(f"{key!r} is {what}: trash-panda reads float weights (fp32, fp16, bf16) and fp8 "
-                                          "with a scale per weight, not this format yet")
+                                          "with a scale per weight or per 128 x 128 block, not this format yet")

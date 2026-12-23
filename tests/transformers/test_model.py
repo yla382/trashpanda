@@ -139,9 +139,9 @@ def test_a_quantized_model_is_refused_with_a_message(tmp_path, monkeypatch):
 
 
 def test_weights_in_a_format_that_is_not_read_are_refused(tmp_path):
-    save_file({"net.embed.weight": torch.zeros(16, 16), "net.embed.weight_scale_inv": torch.zeros(1)},
+    save_file({"net.embed.weight": torch.zeros(16, 16), "net.embed.qweight": torch.zeros(1)},
               str(tmp_path / "model.safetensors"))
-    with pytest.raises(NotImplementedError, match="weight_scale_inv"):
+    with pytest.raises(NotImplementedError, match="qweight"):
         TrashPandaModel.from_pretrained(FakeLM, tmp_path, **CPU)
 
 

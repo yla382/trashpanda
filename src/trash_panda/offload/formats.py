@@ -1,11 +1,13 @@
 """Storage formats: how a tensor is kept while it waits, and how it is expanded for compute.
 
-Three kinds of stored tensor are understood:
+Four kinds of stored tensor are understood:
 
 * CAST        an ordinary floating tensor (fp32 / fp16 / bf16 ...). Expanding is a dtype cast.
 * FP8_SCALED  float8 data plus a sibling "<key>_scale" tensor (ComfyUI "fp8 scaled" layout):
               value = fp8 * scale.
 * FP8_PLAIN   float8 data without a scale (treated as scale 1.0).
+* FP8_BLOCK   float8 data plus a sibling "<key>_scale_inv" grid with one scale per 128 x 128 block of the weight (the layout
+              of DeepSeek-V3 and Qwen3 fp8 releases): value = fp8 * scale of its block (see expand_fp8_block()).
 * INT8_SCALED int8 data plus a sibling "<key>_scale" tensor and a "<module>.comfy_quant" json (ComfyUI "int8_tensorwise"):
               value = int8 * scale (a scalar, or one per row), and with ConvRot the rows were rotated in groups of
               `group_size` values by a Hadamard matrix, which expanding undoes (see QuantInfo and expand_int8()).
@@ -77,6 +79,7 @@ class Kind(str, Enum):
     CAST = "cast"
     FP8_SCALED = "fp8_scaled"
     FP8_PLAIN = "fp8_plain"
+    FP8_BLOCK = "fp8_block"
     INT8_SCALED = "int8_scaled"
 
 
@@ -120,11 +123,25 @@ def quant_info(conf: Dict, key: str = "") -> QuantInfo:
     return QuantInfo(group_size)
 
 
-def classify(dtype: torch.dtype, has_scale: bool, quant: Optional[QuantInfo] = None) -> Kind:
+BLOCK_SIZE = 128                   # the side of a block of the block-wise fp8 format
+
+
+def is_block_scale(shape: Sequence[int], scale_shape: Sequence[int]) -> bool:
+    """True when a scale of shape `scale_shape` is a grid of one scale per 128 x 128 block of a weight of shape `shape`:
+    `[ceil(N / 128), ceil(K / 128)]` for an `[N, K]` weight, with more than one value."""
+    if len(shape) != 2 or len(scale_shape) != 2:
+        return False
+    grid = (-(-int(shape[0]) // BLOCK_SIZE), -(-int(shape[1]) // BLOCK_SIZE))
+    return tuple(int(s) for s in scale_shape) == grid and grid != (1, 1)
+
+
+def classify(dtype: torch.dtype, has_scale: bool, quant: Optional[QuantInfo] = None, block: bool = False) -> Kind:
     if quant is not None:
         return Kind.INT8_SCALED
     if is_fp8(dtype):
-        return Kind.FP8_SCALED if has_scale else Kind.FP8_PLAIN
+        if has_scale:
+            return Kind.FP8_BLOCK if block else Kind.FP8_SCALED
+        return Kind.FP8_PLAIN
     return Kind.CAST
 
 
@@ -179,6 +196,37 @@ def expand_int8(
         if h is not None:
             w = (w.reshape(w.shape[0], k // group, group) @ h).reshape(w.shape[0], k)
         out[a:a + rows] = w.to(compute_dtype)
+    return out
+
+
+_BLOCK_CHUNK_BYTES = 256 << 20     # the fp32 temporaries of expand_fp8_block() are at most about this many bytes
+
+
+def expand_fp8_block(
+    raw: torch.Tensor,
+    scale: torch.Tensor,
+    compute_dtype: torch.dtype,
+    device: Union[str, torch.device],
+    chunk_bytes: int = _BLOCK_CHUNK_BYTES,
+) -> torch.Tensor:
+    """Expand an fp8 weight `[N, K]` with one scale per 128 x 128 block (`scale` is `[ceil(N / 128), ceil(K / 128)]`) to
+    `compute_dtype` on `device`: each value is multiplied by the scale of its block, in float32 and a band of whole block
+    rows at a time so that the temporaries stay small. A last block that is cut short by the edge of the weight takes the
+    scale of its grid cell. The fp8 tensor is moved first, so half the bytes of a bf16 weight cross the PCIe bus."""
+    raw = raw.to(device, non_blocking=True)
+    n, k = raw.shape
+    grid = (-(-n // BLOCK_SIZE), -(-k // BLOCK_SIZE))
+    if tuple(scale.shape) != grid:
+        raise ValueError(f"an fp8 weight of shape {(n, k)} has a block scale of shape {tuple(scale.shape)} "
+                         f"(expected {grid}, one per {BLOCK_SIZE} x {BLOCK_SIZE} block)")
+    scale = scale.to(device).float()
+    out = torch.empty((n, k), dtype=compute_dtype, device=raw.device)
+    rows = max(BLOCK_SIZE, chunk_bytes // (k * 4 * 3) // BLOCK_SIZE * BLOCK_SIZE)      # float32 band, its scales, the product
+    for a in range(0, n, rows):
+        b = min(a + rows, n)
+        band = scale[a // BLOCK_SIZE:-(-b // BLOCK_SIZE)]
+        full = band.repeat_interleave(BLOCK_SIZE, dim=0)[: b - a].repeat_interleave(BLOCK_SIZE, dim=1)[:, :k]
+        out[a:b] = (raw[a:b].float() * full).to(compute_dtype)
     return out
 
 
@@ -250,13 +298,16 @@ def expand(
     quant: Optional[QuantInfo] = None,
     fused: bool = False,
 ) -> torch.Tensor:
-    """Expand a stored tensor to `compute_dtype` on `device`. `quant` is given for an int8 weight (see expand_int8()).
+    """Expand a stored tensor to `compute_dtype` on `device`. `quant` is given for an int8 weight (see expand_int8()). A scaled fp8 weight whose scale is a grid of blocks is
+    expanded by expand_fp8_block(); `fused` does not apply to it.
 
     The compact tensor is moved first and converted there, so fewer bytes cross the PCIe bus
     and the conversion runs on the (fast) compute device. `fused` expands a scaled fp8 weight on a GPU in one kernel
     (see expand_fp8_fused()); it changes nothing for other weights or on the CPU."""
     if quant is not None:
         return expand_int8(raw, scale, compute_dtype, device, quant)
+    if scale is not None and is_fp8(raw.dtype) and is_block_scale(raw.shape, scale.shape):
+        return expand_fp8_block(raw, scale, compute_dtype, device)
     raw = raw.to(device, non_blocking=True)
     if not raw.is_floating_point():
         return raw

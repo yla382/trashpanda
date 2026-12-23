@@ -141,11 +141,14 @@ first part of a name are paired. `key_map=` names tensors that none of this can 
 
 ## Formats
 
-Plain float weights (fp32, fp16, bf16), fp8 with or without a scale per weight, and ComfyUI `int8_tensorwise` files (with or
-without ConvRot) are read. An int8 weight waits at one byte per value with its scale, and is expanded to the compute dtype one
+Plain float weights (fp32, fp16, bf16), fp8 with or without a scale per weight, fp8 with a scale per 128 x 128 block
+(`X.weight_scale_inv`, as in the Qwen3-FP8 releases), and ComfyUI `int8_tensorwise` files (with or without ConvRot) are read.
+A block-wise fp8 weight waits at one byte per value with its grid of scales and is expanded to the compute dtype one block at a
+time; `fused_expand` and `fused_matmul` do not apply to it, so it uses the plain expansion. The `quantization_config` of such a
+model (`quant_method` `fp8`, `weight_block_size` `[128, 128]`) is accepted; the model is built dense and the file fills it. An int8 weight waits at one byte per value with its scale, and is expanded to the compute dtype one
 block at a time; a weight outside the repeating blocks (the embedding, the output layer) is expanded when it is loaded. Other
-formats are refused with a message: a model with a `quantization_config` (GPTQ, AWQ, bitsandbytes and the like) and files with
-block-wise fp8 scales (`weight_scale_inv`) before anything is loaded, and a ComfyUI format other than `int8_tensorwise` (for
+formats are refused with a message: a model with another `quantization_config` (GPTQ, AWQ, bitsandbytes and the like) and files
+with GPTQ, AWQ or bitsandbytes tensors, before anything is loaded, and a ComfyUI format other than `int8_tensorwise` (for
 example nvfp4) by name when its weights are read.
 
 ## What to know

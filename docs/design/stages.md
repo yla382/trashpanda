@@ -56,7 +56,7 @@ used to learn that during the first pass, which left the first pass without pref
 before the first call:
 
 * With `order=None` (the default), `stage()` looks for `<checkpoint name>_order.json` next to the checkpoint, or in the
-  folder `order_file_destination`, and uses the order in it. If there is no file, it uses the order the model defines
+  folder `order_file_destination` (as `<checkpoint name>_<digits>_order.json`, see below), and uses the order in it. If there is no file, it uses the order the model defines
   its blocks in. When the model is released, the order the blocks ran in, every block that ran, is written to that
   file. This happens when there was no file, or when the order in it turned out wrong, and the next run starts with
   the real order. A file that names a block the model does not have is ignored and replaced, and a folder that cannot
@@ -74,9 +74,11 @@ before the first call:
   meta version, or code that reads a tensor's values), it warns, returns `None` and saves nothing, and the first run
   goes on as it did without the call. `skip_prefixes` and `order_file_destination` are the same as for `stage()`.
 
-The file is named after the checkpoint file, so two checkpoints with the same file name (diffusers models are
-usually all `diffusion_pytorch_model.safetensors`) share a name if `order_file_destination` is one folder, and then
-overwrite each other's file. With the default location, next to each checkpoint, this does not happen.
+The file is named after the checkpoint file. Next to the checkpoint that is enough. In an `order_file_destination` folder, two
+checkpoints can have the same file name (diffusers models are usually all `diffusion_pytorch_model.safetensors`), so the
+name there carries 8 hex digits of a hash of the checkpoint's full path (`<name>_<digits>_order.json`) and the checkpoints
+do not overwrite each other's file. A file that an earlier version wrote in such a folder under the plain name is not
+read: the order is recorded again the first time.
 
 By default `stage()` loads every block before the first call. With `overlap=True` it does not wait for the resident
 blocks: they are loaded one at a time, in the order the blocks run, on a worker thread, and the model starts as soon as

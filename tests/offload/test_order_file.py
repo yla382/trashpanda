@@ -1,4 +1,5 @@
 import json
+import re
 import warnings
 
 import pytest
@@ -48,8 +49,28 @@ def test_the_file_is_named_after_the_checkpoint_and_sits_next_to_it(tmp_path):
     assert order_path(tmp_path / "model.safetensors") == tmp_path / "model_order.json"
 
 
-def test_the_file_goes_to_the_folder_given(tmp_path):
-    assert order_path(tmp_path / "model.safetensors", tmp_path / "orders") == tmp_path / "orders" / "model_order.json"
+def test_the_file_goes_to_the_folder_given_with_a_hash_of_the_path_in_its_name(tmp_path):
+    got = order_path(tmp_path / "model.safetensors", tmp_path / "orders")
+    assert got.parent == tmp_path / "orders"
+    assert re.fullmatch(r"model_[0-9a-f]{8}_order\.json", got.name)
+    assert order_path(tmp_path / "model.safetensors", tmp_path / "orders") == got              # the same every time
+
+
+def test_checkpoints_with_one_file_name_get_their_own_file_in_a_shared_folder(tmp_path):
+    a, b = tmp_path / "unet" / "model.safetensors", tmp_path / "vae" / "model.safetensors"
+    shared = tmp_path / "orders"
+    assert order_path(a, shared) != order_path(b, shared)
+    write_order(order_path(a, shared), ["blocks.0", "blocks.1"])
+    write_order(order_path(b, shared), ["blocks.1", "blocks.0"])
+    known = {"blocks.0", "blocks.1"}
+    assert read_order(order_path(a, shared), known) == ["blocks.0", "blocks.1"]
+    assert read_order(order_path(b, shared), known) == ["blocks.1", "blocks.0"]
+
+
+def test_checkpoint_folders_with_one_name_get_their_own_file_in_a_shared_folder(tmp_path):
+    a, b = tmp_path / "x" / "vae", tmp_path / "y" / "vae"
+    assert order_path(a, tmp_path / "orders") != order_path(b, tmp_path / "orders")
+    assert order_path(a, tmp_path / "orders").name.startswith("vae_")
 
 
 def test_a_checkpoint_folder_keeps_the_file_inside_it(tmp_path):
@@ -141,7 +162,7 @@ def test_the_destination_folder_is_created_and_used(tiny_checkpoint, tmp_path):
     model, handle = _loaded(path, destination=folder)
     _run(model)
     handle.remove()
-    assert _saved(folder / "tiny_order.json") == IN_ORDER
+    assert _saved(order_path(path, folder)) == IN_ORDER
     assert not _file(path).exists()
 
 

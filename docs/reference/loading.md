@@ -64,9 +64,11 @@ The header entry of one tensor (immutable): `key`, `dtype` (a safetensors string
 ## Kind
 
 How a tensor is stored. An enum (and a `str`): `Kind.CAST` (`"cast"`, an ordinary float dtype), `Kind.FP8_SCALED`
-(`"fp8_scaled"`, fp8 with a scale tensor), `Kind.FP8_PLAIN` (`"fp8_plain"`, fp8 without a scale) and `Kind.INT8_SCALED`
-(`"int8_scaled"`, an int8 weight with a row scale and a `comfy_quant` json). `classify(dtype, has_scale, quant=None)` gives the
-kind; `quant` is the weight's `QuantInfo`, which makes it `INT8_SCALED`.
+(`"fp8_scaled"`, fp8 with a scale tensor), `Kind.FP8_PLAIN` (`"fp8_plain"`, fp8 without a scale), `Kind.FP8_BLOCK` (`"fp8_block"`, fp8 with
+a grid of one scale per 128 x 128 block) and `Kind.INT8_SCALED` (`"int8_scaled"`, an int8 weight with a row scale and a
+`comfy_quant` json). `classify(dtype, has_scale, quant=None, block=False)` gives the kind; `quant` is the weight's `QuantInfo`,
+which makes it `INT8_SCALED`, and `block=True` makes a scaled fp8 weight `FP8_BLOCK`. `is_block_scale(shape, scale_shape)` says
+whether a scale is such a grid: `[ceil(N / 128), ceil(K / 128)]` for an `[N, K]` weight, with more than one value.
 
 ## QuantInfo
 
@@ -100,7 +102,17 @@ stored). An unknown name raises a `ValueError`.
 
 Expands a stored tensor to `compute_dtype` on `device`. The compact tensor is moved first and converted there, so fewer
 bytes cross the PCIe bus. `scale` is the tensor's fp8 scale, or `None`. With `quant` (a `QuantInfo`) the tensor is an int8
-weight and `expand_int8()` does the work.
+weight and `expand_int8()` does the work. A scaled fp8 weight whose scale is a block grid (see `is_block_scale()`) is expanded
+by `expand_fp8_block()`; `fused` does not apply to it.
+
+## expand_fp8_block
+
+`expand_fp8_block(raw, scale, compute_dtype, device, chunk_bytes=268435456) -> torch.Tensor`
+
+Expands an fp8 weight `[N, K]` whose `scale` is `[ceil(N / 128), ceil(K / 128)]`: each value is multiplied by the scale of its
+128 x 128 block (the value is `fp8 * scale`, as in the files that name the tensor `weight_scale_inv`). A last block that the
+edge of the weight cuts short takes the scale of its grid cell. It works in float32 and a band of whole block rows at a time,
+so the temporaries stay small. A grid of another shape raises a `ValueError`.
 
 ## expand_int8
 

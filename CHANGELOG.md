@@ -3,6 +3,24 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.11] - 2026-12-23
+### Added
+- fp8 files with block-wise scales are read: `X.weight` in `float8_e4m3fn` with a sibling `X.weight_scale_inv` grid of one scale per 128 x 128 block (`[ceil(N / 128), ceil(K / 128)]`, the layout of the Qwen3-FP8 releases), by the core loader, `TrashPandaModel` and the `transformers` components of a diffusion model pipeline. The weights wait at one byte per value with their grid in every tier and are expanded one block at a time; a last block that the edge of the weight cuts short takes the scale of its grid cell. The value is `fp8 * scale`
+- `Kind.FP8_BLOCK` (`"fp8_block"`), `is_block_scale()`, `expand_fp8_block()` in `trash_panda.offload.formats`; `expand()` takes the block path itself, and `classify()` has a `block` argument. `scale_key_of()` and `weight_of_scale()` in `trash_panda.common.names`: one rule for the scale of a weight (`X.weight_scale` or `X.weight_scale_inv`), used by the loader, the planner and the pairing
+- In a shared `order_file_destination` folder, checkpoints with the same file name no longer overwrite each other's order file: `order_path()` puts 8 hex digits of a hash of the checkpoint's full path in the name (`<name>_<digits>_order.json`). Next to the checkpoint the name is unchanged (`<name>_order.json`)
+- Tests: `tests/offload/test_fp8_block.py` (26: the grid rule, the kind, the expansion against a loop written in the test for shapes with cut-short blocks and with one band at a time, a grid of the wrong shape, the scale lookup, the config check, every tier against the dense model, no tensor unused, the planner sizes)
+
+### Changed
+- `.weight_scale_inv` is no longer in the list of formats that `check_supported()` refuses, and a `quantization_config` of `quant_method` `fp8` with `weight_block_size` `[128, 128]` is let through; any other `quantization_config`, or another block size, is still refused. The model is built dense and the file fills it
+- The pairing and the loader leave out `X.weight_scale_inv` as they do `X.weight_scale`. `fused_expand` and `fused_matmul` do not apply to a block-wise weight: it uses the plain expansion. Docs: the README, the quickstart, the transformers guide and reference, the loading reference, the model wrappers design page, milestone 9 (the fourth point is done)
+
+- An order file that an earlier version wrote in an `order_file_destination` folder under the plain name is no longer read: the order is recorded again the first time. Docs: the stages design page, milestone 9 (the fifth point is done)
+
+### Notes
+- Single runs, not benchmarks. A tiny synthetic file (a random 2-layer Qwen2, hidden 320, intermediate 448, with and without the `quantization_config` in its `config.json`; `make_tiny_fp8_block.py` and `fp8_block_wrappers_check.py` in `trashpanda-benchmarking`): `TrashPandaModel`, with the default plan and with every block streamed, gave logits within 7.5e-7 of the dense model that the file expands to, and a diffusion model pipeline prepared the component. A real file, Qwen3-0.6B-FP8 (`fp8_block_real_check.py`, `results/fp8-block-real/`), in float32 on an RTX 5070 Ti: the logits were identical (difference 0.0) to a float32 reference built in the script from the file, and the 24 greedy tokens were the same, with the default plan and with every block streamed. The synthetic files were not run before the change in the container
+- Not run: the 8B file, bf16 compute, a model that is larger than the VRAM, speed, and a diffusion model pipeline with a block-wise component, and the shared order file folder on a real model (unit tests only: two new in `tests/offload/test_order_file.py`, three old ones now use `order_path()`). `lm_head.weight` is reported as unused for Qwen3-0.6B-FP8 (tied embeddings); whether that predates this version was not checked
+- Tests: 1432 passed and 97 skipped on the CPU (torch 2.8.0, CPU build, with `PYTHONPATH=src`)
+
 ## [0.4.10] - 2026-12-23
 ### Added
 - `TrashPandaModel`, and the `transformers` components of a diffusion model pipeline, read ComfyUI `int8_tensorwise` files, with or without ConvRot, as the core loader did since 0.3.4. The weights wait at one byte per value with their scale and are expanded one block at a time; a weight outside the blocks is expanded when it is loaded. The options of the `comfy_quant` json can be at the top level or in a nested `params` object

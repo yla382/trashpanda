@@ -45,7 +45,7 @@ networks. Your model code stays the same.
   are no two full copies in RAM.
 * **It plans for you, and shows its work.** Give it limits such as `max_vram="9GB"` or leave them out. `trash-panda plan`
   shows where every block would go before you load anything, and a trace viewer replays what a run really did.
-* **Compact storage.** fp8 and ComfyUI int8 weights stay one byte per weight, in every tier, so more of the model fits in
+* **Compact storage.** fp8 (with a scale per weight or per 128 x 128 block) and ComfyUI int8 weights stay one byte per weight, in every tier, so more of the model fits in
   fast memory.
 * **It works with the libraries you already use:** plain PyTorch, Hugging Face `transformers` and `diffusers`.
 
@@ -198,8 +198,9 @@ trash-panda reads model weights from **safetensors** files, single or sharded.
 |---|---|---|
 | fp32, fp16, bf16 | Supported | Used as they are. Nothing is converted or quantized |
 | fp8, with a scale per weight (or none) | Supported | Stored at one byte per weight, so more of the model fits in fast memory |
+| fp8 with block-wise scales (`weight_scale_inv`, one scale per 128 x 128 block) | Supported | Stored at one byte per weight with its grid of scales, and expanded one block at a time. The fused kernels (`fused_expand`, `fused_matmul`) do not apply to it |
 | ComfyUI int8 (`int8_tensorwise`, with or without ConvRot) | Supported | Stored at one byte per weight, through `stage()`, `Coordinator` and both wrappers. Another ComfyUI format (for example nvfp4) is refused by name |
-| fp8 with block-wise scales, GGUF, GPTQ, AWQ, bitsandbytes, 4-bit formats, `.bin` files | Not yet | See the [backlog](https://yla382.github.io/trashpanda/project/backlog/) |
+| GGUF, GPTQ, AWQ, bitsandbytes, 4-bit formats, `.bin` files | Not yet | See the [backlog](https://yla382.github.io/trashpanda/project/backlog/) |
 
 ## See what it is doing
 

@@ -9,6 +9,7 @@ torch = pytest.importorskip("torch")
 from .conftest import strip_net  # noqa: E402
 from .tiny_model import meta_model  # noqa: E402
 from trash_panda.offload import stage  # noqa: E402
+from trash_panda.offload.order_file import order_path  # noqa: E402
 from trash_panda.offload.hardware import Hardware  # noqa: E402
 
 # trash_panda.offload.stage is the function, so the module has to come from importlib
@@ -202,7 +203,7 @@ def test_the_order_file_goes_to_the_destination_given(tiny_checkpoint, tmp_path)
     folder = tmp_path / "from_stage"
     with stage(meta_model, path, order_file_destination=folder, **{**PLAN, "compute_dtype": "bf16"}) as (model, _, _):
         model(torch.zeros(1, 16).bfloat16())
-    saved = json.loads((folder / "tiny_order.json").read_text(encoding="utf-8"))["order"]
+    saved = json.loads(order_path(path, folder).read_text(encoding="utf-8"))["order"]
     assert saved == ["blocks.0", "blocks.1", "blocks.2", "blocks.3"]
 
 

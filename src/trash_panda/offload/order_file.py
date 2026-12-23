@@ -1,16 +1,21 @@
 """Keeping the order in which the blocks of a model run, so the next run can prefetch from its first pass."""
 
+import hashlib
 import json
 import warnings
 from pathlib import Path
 
 
 def order_path(checkpoint, folder=None) -> Path:
-    """Where the order of `checkpoint` is kept: `<name>_order.json` in `folder`, or next to the checkpoint."""
+    """Where the order of `checkpoint` is kept: `<name>_order.json` next to the checkpoint, or, in `folder` (which several
+    checkpoints can share, and many have the same file name), `<name>_<8 hex digits>_order.json`, the digits being a hash of
+    the full path of the checkpoint, so two checkpoints with one file name get two files."""
     p     = Path(checkpoint)
     name  = p.name if p.is_dir() else p.stem
-    where = Path(folder) if folder is not None else (p if p.is_dir() else p.parent)
-    return where / f"{name}_order.json"
+    if folder is None:
+        return (p if p.is_dir() else p.parent) / f"{name}_order.json"
+    digest = hashlib.sha1(str(p.resolve()).encode("utf-8")).hexdigest()[:8]
+    return Path(folder) / f"{name}_{digest}_order.json"
 
 
 def read_order(path, known):

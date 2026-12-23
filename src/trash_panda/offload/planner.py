@@ -15,6 +15,7 @@ import torch
 import torch.nn as nn
 
 from . import config
+from ..common.names import scale_key_of, weight_of_scale
 from .blocks import BlockGroup, find_blocks
 from .checkpoint import Checkpoint, name_resolver
 from .formats import cast_at_load, expanded_nbytes, is_fp8, parse_dtype, stored_dtype, stored_nbytes
@@ -174,7 +175,7 @@ def parse_bytes(value: Union[None, int, float, str]) -> Optional[int]:
 
 
 def _is_scale_key(key: str, ck: Checkpoint) -> bool:
-    return key.endswith("_scale") and key[: -len("_scale")] in ck
+    return weight_of_scale(key, ck) is not None
 
 
 def _is_int8_weight(key: str, ck: Checkpoint) -> bool:
@@ -193,7 +194,7 @@ def _model_names(ck: Checkpoint, model: nn.Module, key_map) -> Dict[str, Optiona
         if k.endswith(".comfy_quant"):
             k_w = k[: -len("comfy_quant")] + "weight"
         elif _is_scale_key(k, ck):
-            k_w = k[: -len("_scale")]
+            k_w = weight_of_scale(k, ck)
         else:
             k_w = k
         names[k] = resolve(k_w)
@@ -406,7 +407,7 @@ def plan(
                     if int8:                           # expanded on the GPU on every run, like fp8
                         streamed = on_gpu = True
                     elif waits is not None and waits.is_floating_point:
-                        scaled = (k + "_scale") in ck or (is_fp8(waits) and not is_fp8(info.torch_dtype))
+                        scaled = scale_key_of(k, ck) is not None or (is_fp8(waits) and not is_fp8(info.torch_dtype))
                         if scaled or waits != cdt:
                             streamed = True
                             on_gpu = on_gpu or not cast_at_load(waits, cdt, sdt, scaled)
