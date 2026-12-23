@@ -67,11 +67,10 @@ the speed of the card's memory, so a token is still two to three times that floo
   generation
 * **Batching for language models**, so one weight copy serves many sequences
 * **Sizing the other cache layouts.** `max_context` and a staged `generate()` size the cache of a model whose layers all keep a
-  full key and value per token. A model with sliding-window layers, linear attention or compressed keys (MLA) is refused with a
-  message that says which one it is, because a guess would be wrong in either direction. Supporting them means working out the
-  size of each: a sliding-window layer keeps at most the window, a linear-attention layer keeps a fixed state, and a compressed
-  cache keeps a latent per token instead of a key and a value. Each needs a check against the cache that `transformers` really
-  builds for a real model.
+  full key and value per token. A model with linear attention or compressed keys (MLA) is refused with a message that says which
+  one it is, because a guess would be wrong in either direction. Supporting them means working out the size of each: a
+  linear-attention layer keeps a fixed state, and a compressed cache keeps a latent per token instead of a key and a value. Each
+  needs a check against the cache that `transformers` really builds for a real model.
 * **A static cache** (`cache_implementation="static"` with `max_cache_len`, or a `StaticCache` that the wrapper builds and passes
   to `generate()`), which would allocate the room instead of only keeping it free and so make the `max_context` limit hold. It is
   worth doing if a benchmark shows a gain, or if a cache made some other way runs out of VRAM.
@@ -116,8 +115,6 @@ that are single forward passes: text encoders, the denoiser and the VAE. It has 
 `TrashPandaModel` (see [running a transformers model](../guides/transformers.md)) loads a `transformers` model with its weights
 streamed. It has these limits:
 
-* **Weights that a model keeps in float32** (`_keep_in_fp32_modules`, for example the `wo` layers of a T5) are expanded to the
-  compute dtype like the others. How the planner sizes them and how the loader handles them has to be tested on a real model
 * **Tokenizers and processors** are not loaded: load them with `transformers` as usual
 
 ## Weight files and names
@@ -127,20 +124,8 @@ These apply to both wrappers.
 * **Weights must be safetensors.** For a diffusers pipeline, in the layout of a `from_pretrained` folder (one file or shards with
   an index, with or without a variant such as `fp16`). For a `transformers` model, called `model`: one file, or shards with an
   index, of one variant. Other names, `.bin` and GGUF files are not read
-* **A repo id with `local_files_only=True`** asks `snapshot_download` for the cached snapshot whole. With the `huggingface_hub`
-  of the benchmark container, a snapshot that lacks files the wrappers never fetch (`.gitattributes`, `README.md`) is called
-  incomplete, and the wrapper raises an `OSError` where the folder of the same snapshot loads fine. It was seen on
-  `hf-internal-testing/tiny-sd3-pipe` (a cache entry from outside the wrapper's own fetch); whether a snapshot that the wrapper
-  fetched itself does the same is not checked. Pass the folder of the snapshot until it is fixed. A fix would look for the snapshot
-  in the cache and check only the files that are needed
-* **Conversions that renaming cannot do.** A file whose layers the model's library would fuse or split (a fused `qkv`, experts that
-  are merged) is refused, and `NameMismatch` lists the tensors and nothing is loaded. `transformers` has the operations for them
-  (`WeightConverter`), and they could be applied one tensor at a time while the weights stream in.
 * **Tied weights are rebuilt by the wrappers**, not by the core: `stream_load()` fills one name of a tied pair and
   `release()` breaks the tie, so a model used outside the wrappers has to tie them again
-* **A buffer that the file lacks** (a rotary table, position ids) keeps the value that the model computed when it was built.
-  `transformers` 5 computes these in its own initialization of a model built on the meta device, and the two were not compared
-  on a model whose tables depend on its config beyond the default
 * **Model definitions** are not included
 
 ## Hardware and platforms
