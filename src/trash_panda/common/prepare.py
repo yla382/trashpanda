@@ -26,13 +26,14 @@ class Prepared:
     """A model that is ready to load.
 
     `model` is the placeholder (parameters on the meta device, real buffers, dtype and device shimmed), `path` the weight
-    file or its index, `key_map` what stream_load() takes to pair the names (None when no name differs), `kept` the buffers
+    file or its index (a ConvertedCheckpoint, which plan() and stream_load() take like a path, when the library fuses or
+    splits some of the tensors), `key_map` what stream_load() takes to pair the names (None when no name differs), `kept` the buffers
     that the file has nothing for (give them to stream_load() as `skip_prefixes`, and place them on the device after the
     load), `ties` the groups of tied weights, `pairing` what the pairing found (None when the file already had every weight
     and the pairing was not run), and `folder` the model's folder when it is known."""
 
     model: nn.Module
-    path: Path
+    path: Union[Path, Checkpoint]
     key_map: Optional[Dict[str, str]] = None
     kept: List[str] = field(default_factory=list)
     ties: List[List[str]] = field(default_factory=list)
@@ -44,8 +45,8 @@ class Prepared:
 
 
 def prepare_model(model: nn.Module, path: Union[str, Path], *, device: torch.device, dtype: torch.dtype, key_map: Any = None,
-                  renamer: Optional[Renamer] = None, always_pair: bool = True, folder: Optional[Path] = None,
-                  guard_to: bool = False) -> Prepared:
+                  renamer: Optional[Renamer] = None, converter: Any = None, always_pair: bool = True,
+                  folder: Optional[Path] = None, guard_to: bool = False) -> Prepared:
     """The Prepared of `model` and the weights at `path`: `device` and `dtype` are where the model runs and the dtype its
     blocks are expanded to (what `model.device` and `model.dtype` answer). With `guard_to`, `model.to()` moves nothing: see
     shim_module().
@@ -57,8 +58,10 @@ def prepare_model(model: nn.Module, path: Union[str, Path], *, device: torch.dev
     path = Path(path)
     complete = not always_pair and key_map is None and \
         {n for n, _ in model.named_parameters()} <= set(Checkpoint(path).keys())
-    pairing = None if complete else pair_model(model, path, key_map=key_map, renamer=renamer)
+    pairing = None if complete else pair_model(model, path, key_map=key_map, renamer=renamer, converter=converter)
     names = pairing.key_map() if pairing is not None else None
+    if pairing is not None and pairing.checkpoint is not None:
+        path = pairing.checkpoint                                       # the file as the library's conversions leave it
     kept = buffers_to_keep(model, path, names)
     ties = tied_parameters(model)
     fp32 = fp32_names(model, dtype, exclude=kept)

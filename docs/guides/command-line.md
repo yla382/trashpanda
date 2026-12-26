@@ -229,8 +229,9 @@ How fast it is depends on how much of the model streams. Measured on an RTX 5070
 gave about 10 tokens per second in bf16, with about 4 GB streaming, and 39 to 47 tokens per second stored as fp8, all on the GPU
 (the chat's default for it). Qwen2.5-3B, which fits on the GPU, gave 55 to 87.
 
-A model that cannot be loaded, such as one with a quantization config (GPTQ, AWQ, bitsandbytes), or files that `transformers`
-would have to fuse or split (some mixture-of-experts checkpoints), stops with the message of the loader before the chat begins.
+A model that cannot be loaded, such as one with a quantization config (GPTQ, AWQ, bitsandbytes), or files that need a
+conversion of `transformers` that is not applied (see [mixture-of-experts files](transformers.md#mixture-of-experts-files)),
+stops with the message of the loader before the chat begins.
 See the [backlog](../project/backlog.md#transformers-models).
 
 ### Parallel parts (experimental)

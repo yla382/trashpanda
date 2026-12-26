@@ -24,7 +24,7 @@ from typing import Any, Optional, Sequence, Union
 
 import torch
 
-from ..common.from_transformers import library_renames
+from ..common.from_transformers import library_converter, library_renames
 from ..common.meta import build_empty, place_buffers, tie_parameters
 from ..common.names import check_supported
 from ..common.prepare import Prepared, prepare_model
@@ -94,7 +94,7 @@ class TrashPandaModel:
         dtype = parse_dtype(compute_dtype) or torch.bfloat16
 
         model = build_empty(model_class, config, dtype)
-        prepared = prepare_model(model, path, device=device, dtype=dtype, key_map=key_map, renamer=library_renames,
+        prepared = prepare_model(model, path, device=device, dtype=dtype, key_map=key_map, renamer=library_renames, converter=library_converter,
                                  guard_to=standalone,
                                  always_pair=always_pair, folder=folder)
         if prepared.pairing is not None and prepared.pairing.renamed:

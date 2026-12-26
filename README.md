@@ -200,6 +200,7 @@ trash-panda reads model weights from **safetensors** files, single or sharded.
 | fp8, with a scale per weight (or none) | Supported | Stored at one byte per weight, so more of the model fits in fast memory |
 | fp8 with block-wise scales (`weight_scale_inv`, one scale per 128 x 128 block) | Supported | Stored at one byte per weight with its grid of scales, and expanded one block at a time. The fused kernels (`fused_expand`, `fused_matmul`) do not apply to it |
 | ComfyUI int8 (`int8_tensorwise`, with or without ConvRot) | Supported | Stored at one byte per weight, through `stage()`, `Coordinator` and both wrappers. Another ComfyUI format (for example nvfp4) is refused by name |
+| Mixture-of-experts files with one tensor per expert (Mixtral, Qwen3-MoE, OLMoE) | Supported for `transformers` models | The conversion that `transformers` applies (stacking the experts into one weight) is applied as the weights load, one fused weight at a time. Converted weights wait on the GPU or in RAM, not on the disk tier, so the model has to fit in both together. Other conversions, and fp8 or int8 sources, are refused by name |
 | GGUF, GPTQ, AWQ, bitsandbytes, 4-bit formats, `.bin` files | Not yet | See the [backlog](https://yla382.github.io/trashpanda/project/backlog/) |
 
 ## See what it is doing

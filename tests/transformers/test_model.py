@@ -125,10 +125,10 @@ def test_a_tensor_of_another_shape_is_refused_before_anything_is_loaded(tmp_path
         TrashPandaModel.from_pretrained(FakeLM, save(ref, tmp_path), **CPU)
 
 
-def test_a_tensor_that_the_library_would_convert_is_refused(tmp_path, monkeypatch):
+def test_a_tensor_that_the_library_would_convert_with_an_operation_that_is_not_applied_is_refused(tmp_path, monkeypatch):
     fakes.install(monkeypatch, rules=[fakes.Converter("net.qkv.", "net.embed.")])        # as when a layer is saved fused
     saved = save(reference(FakeLM), tmp_path, rename=lambda key: key.replace("net.embed.", "net.qkv."))
-    with pytest.raises(NameMismatch, match=r"conversion that renaming cannot do.*net\.qkv\.weight"):
+    with pytest.raises(NotImplementedError, match=r"'net\.embed\.(weight|bias)' is made by a conversion.*PermuteForRope"):
         TrashPandaModel.from_pretrained(FakeLM, saved, **CPU)
 
 

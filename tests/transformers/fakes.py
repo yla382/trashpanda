@@ -12,11 +12,16 @@ class Renaming:
         self.old, self.new = old, new
 
 
+class PermuteForRope:
+    """An operation that trash-panda does not apply (its name is what is checked)."""
+
+
 class Converter:
     """Stand-in for WeightConverter (a different class from Renaming, as in transformers): fuses or splits tensors."""
 
     def __init__(self, old, new):
         self.old, self.new = old, new
+        self.source_patterns, self.target_patterns, self.operations = [old], [new], [PermuteForRope()]
 
 
 def rename_source_key(key, renamings, converters, base_model_prefix=None, meta_state_dict=None, reverse=False):

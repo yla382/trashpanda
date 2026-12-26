@@ -373,6 +373,11 @@ def stream_load(
             tier = tier_of(target)
 
             if tier == "disk":
+                if getattr(ck, "is_converted", None) is not None and ck.is_converted(key):
+                    raise NotImplementedError(
+                        f"{target!r} is made by a conversion of the model's library (it fuses or splits tensors of the file), "
+                        "which trash-panda applies as the weights load: it can wait on the GPU or in RAM, not on the disk tier. "
+                        "Give the plan room for it (max_ram, or a larger max_vram).")
                 disk_keys[target] = (key, scale_key if has_scale else None)
                 _to_meta(model, target)
                 report.add("disk", info.nbytes)

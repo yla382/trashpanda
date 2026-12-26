@@ -142,9 +142,30 @@ translation is asked of the library: `get_model_conversion_mapping(model)` gives
 the names in the file. Before anything is loaded, the pairing is checked:
 
 * each weight of the model is filled by one tensor of the file, of the same shape;
-* a tensor that the library would have to fuse or split cannot be paired by renaming and is reported;
+* a tensor that the library would have to fuse or split (the per-expert tensors of a mixture-of-experts model, which
+  `transformers` stacks into one weight) is converted as the weights load: see [mixture-of-experts files](#mixture-of-experts-files);
 * a weight that the model ties to another (an output layer that shares the embedding) is filled once, whichever of its names the
   file has.
+
+### Mixture-of-experts files
+
+A model such as Mixtral, Qwen3-MoE or OLMoE keeps its experts fused in `transformers`, while the files on the Hub have one tensor
+per expert. `TrashPandaModel` reads such a file through the conversion that `transformers` itself would apply, one fused weight
+at a time (its sources and its result are in memory together, so the peak is about twice the largest fused weight):
+
+```python
+model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "allenai/OLMoE-1B-7B-0125", storage_dtype="bf16")
+```
+
+* The conversions that are applied are the stacking, joining and cutting of float32, float16 and bfloat16 tensors. Another
+  operation, or fp8 and int8 sources with a scale, is refused with a `NotImplementedError` that names the weight.
+* A converted weight can be resident on the GPU or wait in RAM, where it is held in memory (the rest of the RAM tier stays
+  mapped from the file). It cannot be on the disk tier: a plan that would put it there raises a `NotImplementedError`, so the
+  model has to fit in VRAM and RAM together (`max_ram`, `max_vram`).
+* A file stored in float32, as OLMoE's is, is much larger than the model needs: `storage_dtype="bf16"` stores each converted
+  weight in bf16, half the size.
+* The `transformers` that is installed does the conversion. If its functions are missing or change, a warning says so and the
+  model is refused as before.
 
 When something does not fit, `NameMismatch` (a `ValueError`) lists what is wrong, and nothing is loaded. If the rules of
 `transformers` cannot be used (another version of the library), a warning says so and only the model's own names and a differing

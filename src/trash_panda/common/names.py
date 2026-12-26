@@ -36,12 +36,14 @@ class Pairing:
 
     `names` has every file key that fills a weight, with that weight's name; `renamed` is the part of it where the two
     names differ, which is what a `key_map` needs. `unused` are file keys that fill nothing (the model does not have the
-    weight: a tied copy, an old buffer), `optional` the buffers of the model that the file does not have."""
+    weight: a tied copy, an old buffer), `optional` the buffers of the model that the file does not have, `checkpoint` the file seen through the conversions of
+    the library (converted.py) when the library fuses or splits some tensors, None otherwise."""
 
     names: Dict[str, str] = field(default_factory=dict)
     renamed: Dict[str, str] = field(default_factory=dict)
     unused: List[str] = field(default_factory=list)
     optional: List[str] = field(default_factory=list)
+    checkpoint: Any = None             # the ConvertedCheckpoint to read the weights from, when some were fused or split
 
     def key_map(self) -> Optional[Dict[str, str]]:
         """What stream_load() and plan() take as `key_map`, or None when no name has to change."""
@@ -184,23 +186,34 @@ def pair_names(model_shapes: Mapping[str, Shape], file_shapes: Mapping[str, Shap
 Renamer = Callable[[Any, Sequence[str]], Tuple[Dict[str, str], Dict[str, str]]]
 
 
-def pair_model(model, path, *, key_map=None, renamer: Optional[Renamer] = None) -> Pairing:
+def pair_model(model, path, *, key_map=None, renamer: Optional[Renamer] = None,
+               converter: Optional[Callable[[Any, Any], Any]] = None) -> Pairing:
     """The Pairing of the weight file at `path` with `model`, checked (see pair_names()); raises NameMismatch otherwise.
 
     `renamer(model, file_keys)` gives the renames of the model's own library as ({file key: name}, {file key: pattern of a
     conversion that renaming cannot do}): from_transformers.library_renames() for a transformers model, and for a diffusers
     model what diffusers_renames() returns with no conversions. Without one only the model's own names, and a differing first
-    part of a name, are paired."""
+    part of a name, are paired.
+
+    `converter(model, checkpoint)` makes the file as the library's converters leave it (from_transformers.library_converter():
+    a ConvertedCheckpoint). It is used only when the renamer reports tensors that need a conversion; the pairing is then made on
+    its keys and the result has it as `checkpoint`. Without a converter those tensors are reported, as before."""
     from ..offload.checkpoint import Checkpoint
     from .meta import tied_parameters
 
     ck = Checkpoint(path)
     keys = ck.keys()
     renames, converted = renamer(model, keys) if renamer is not None else ({}, {})
-    return pair_names(
+    view = None
+    if converted and converter is not None:
+        view = converter(model, ck)
+        ck, keys, converted = view, view.keys(), {}
+    pairing = pair_names(
         {n: tuple(p.shape) for n, p in model.named_parameters()}, {k: tuple(ck.info(k).shape) for k in keys},
         optional_shapes={n: tuple(b.shape) for n, b in model.named_buffers()}, ties=tied_parameters(model),
         renames=renames, converted=converted, key_map=key_map)
+    pairing.checkpoint = view
+    return pairing
 
 
 _UNSUPPORTED_SUFFIXES = {

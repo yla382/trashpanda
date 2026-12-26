@@ -86,8 +86,37 @@ translation, and the result is checked. The names are paired in this order:
    names `query`, `key`, `value` and `proj_attn`);
 3. when neither is available, a first part of a name that the file or the model has and the other does not (`text_model.`).
 
-A key that the library would convert (fuse or split tensors) cannot be paired by renaming and is reported. If the functions of the
-library are missing or fail, a warning says so and the pairing goes on with the next step.
+A key that the library would convert (fuse or split tensors) cannot be paired by renaming. For a `transformers` model the
+conversion is applied as the weights load, see [fused and split layers](#fused-and-split-layers) below; where no conversion is
+applied (a diffusers component), the key is reported. If the functions of the library are missing or fail, a warning says so and
+the pairing goes on with the next step.
+
+### Fused and split layers
+
+`transformers` 5 keeps the experts of a mixture-of-experts layer as two 3-D tensors (`experts.gate_up_proj` and
+`experts.down_proj`), while the files on the Hub hold one tensor per expert and projection. Its loader stacks and joins them
+as it reads, with a `WeightConverter` per rule (`MergeModulelist`, `Concatenate`, `Chunk`, `Split`, and others). No name of the
+file is the name of such a weight, so renaming cannot pair it.
+
+When the renamer reports keys that need a conversion, `library_converter()` (`common/from_transformers.py`) builds a
+`ConvertedCheckpoint` (`common/converted.py`) over the file. It is a `Checkpoint`, so `plan()` and `stream_load()` take it as
+they take a path:
+
+* the keys of the sources are hidden, and each converted weight is listed under the name the model gives it;
+* the shape and dtype of a converted weight come from running the library's own converter on meta tensors, so nothing is read
+  to pair the names or to plan, and the pairing is checked against these shapes like any other;
+* a converted tensor is made when it is read: its sources are read (in the natural order of their keys, expert 2 before expert
+  10, which the converter expects), the converter runs, and the sources are dropped. The peak is one converted weight, its
+  sources and its result. A lock makes the reads of the worker thread that loads a resident block and of the loader take turns;
+* the planner sizes a converted weight from its shape, so the bytes it counts are those of the fused tensor, and a block is
+  found from the names of the model, not from one numbered group per expert.
+
+What is applied is limited on purpose. A converter whose operations are not `MergeModulelist`, `Concatenate`, `Chunk` or `Split`
+(a permutation for rotary embeddings, a transposed convolution, a dequantization), and sources that are not plain float32,
+float16 or bfloat16 tensors (fp8 or int8 weights with a scale), raise `NotImplementedError` naming the weight. A converted weight
+is made in memory, so it can wait on the GPU or in RAM, where it is held in memory and not mapped from the file; it cannot be
+on the disk tier, which reads a byte range of the file, and `stream_load()` says so. A diffusers pipeline does not pass a
+converter, so a component with converted tensors is refused as before.
 
 The pairing is then checked, before any weight is read. Each weight of the model has to be filled by one tensor of the file,
 of the same shape, and no tensor may fill two weights. Keys that fill nothing (a tied copy, a buffer of an old version) are listed
