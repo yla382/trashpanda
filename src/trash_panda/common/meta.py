@@ -8,6 +8,8 @@ them to the compute device."""
 
 from __future__ import annotations
 
+import re
+import warnings
 from collections import defaultdict
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Sequence, Union
@@ -49,18 +51,72 @@ def empty_weights():
         nn.Module.register_parameter = register
 
 
-def build_empty(model_class: type, config) -> nn.Module:
+@contextmanager
+def default_dtype(dtype: Optional[torch.dtype]):
+    """Make `dtype` the default float dtype of torch for the length of the block, as transformers does while it builds a
+    model (`local_torch_dtype`). Nothing changes for None or a dtype that torch cannot make the default (fp8)."""
+    if dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+        yield
+        return
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(previous)
+
+
+def _from_config(model_class: type, config, dtype: Optional[torch.dtype] = None) -> nn.Module:
+    """A model of `model_class` built from `config`: `_from_config` or an auto class's `from_config`. `_from_config()` sets the
+    default dtype itself, from its own `dtype` argument or else the config's, so `dtype` is given to it (a version that does not
+    take the argument builds under the config's). As in transformers, the config keeps the dtype it was built under."""
+    if hasattr(model_class, "_from_config"):
+        if dtype is not None:
+            try:
+                return model_class._from_config(config, dtype=dtype)
+            except TypeError:
+                pass
+        return model_class._from_config(config)
+    if hasattr(model_class, "from_config"):
+        return model_class.from_config(config)
+    raise TypeError(f"cannot build {model_class.__name__} from a config: it has neither `_from_config` nor `from_config`")
+
+
+def _buffer_dtypes(model_class: type, config, dtype: torch.dtype) -> Dict[str, torch.dtype]:
+    """The dtype of each floating-point buffer of the model when it is built the way transformers builds it: on the meta
+    device with `dtype` as the default dtype. {} when it cannot be built that way."""
+    try:
+        with torch.device("meta"), default_dtype(dtype):
+            reference = _from_config(model_class, config, dtype)
+    except Exception as err:                         # a model that cannot be built on the meta device
+        warnings.warn(f"trash-panda: the buffer dtypes of {model_class.__name__} could not be worked out "
+                      f"({type(err).__name__}: {err}); its buffers keep the dtype they were made in", UserWarning, stacklevel=3)
+        return {}
+    return {name: b.dtype for name, b in reference.named_buffers() if b.is_floating_point()}
+
+
+def build_empty(model_class: type, config, dtype: Optional[torch.dtype] = None) -> nn.Module:
     """A model of transformers built from its config with empty_weights(), and in evaluation mode, as `from_pretrained()`
     leaves a model (dropout is off: a T5 would otherwise drop activations in every call). `model_class` is a model class
-    (`_from_config`) or an auto class (`from_config`)."""
+    (`_from_config`) or an auto class (`from_config`).
+
+    `dtype` is the dtype the model runs in. transformers builds a model on the meta device with `dtype` as the default dtype,
+    so a buffer that the code makes without naming a dtype (the `embed_scale` of Gemma2, the sinusoidal table of XGLM) is
+    in `dtype`; it then works the values out again, in float32. Here the buffers are made for real, in float32, so that their
+    values are exact, and each floating-point buffer is then given the dtype that it has in a model built that way (a rotary
+    `inv_freq` that names float32 stays float32). Without `dtype`, the buffers are as the code makes them."""
+    float_dtype = dtype if dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64) else None
     with empty_weights():
-        if hasattr(model_class, "_from_config"):
-            model = model_class._from_config(config)
-        elif hasattr(model_class, "from_config"):
-            model = model_class.from_config(config)
-        else:
-            raise TypeError(f"cannot build {model_class.__name__} from a config: it has neither `_from_config` nor `from_config`")
-    return model.eval()
+        model = _from_config(model_class, config, torch.float32 if float_dtype is not None else None)
+    model.eval()
+    if float_dtype is not None:
+        wanted = _buffer_dtypes(model_class, config, float_dtype)
+        for name, buffer in list(model.named_buffers()):
+            target = wanted.get(name)
+            if target is not None and target != buffer.dtype and buffer.is_floating_point() and not buffer.is_meta:
+                owner, leaf = _locate(model, name)
+                owner._buffers[leaf] = buffer.to(target)
+    return model
 
 
 def buffers_to_keep(model: nn.Module, checkpoint: Union[str, Checkpoint], key_map=None) -> List[str]:
@@ -83,6 +139,35 @@ def buffers_to_keep(model: nn.Module, checkpoint: Union[str, Checkpoint], key_ma
             raise ValueError(f"skip_prefixes={name!r} would also skip {clash[:3]}: rename the buffer, or load it from the "
                              "checkpoint")
     return names
+
+
+def fp32_names(model: nn.Module, dtype: torch.dtype, exclude: Sequence[str] = ()) -> List[str]:
+    """The names of the floating-point weights (and buffers the file holds) that the model's library would load as float32
+    when the model runs in `dtype`. `exclude` names entries that are not in the file (the buffers of buffers_to_keep()), which
+    are not loaded and keep the dtype they were built with.
+
+    A model of transformers has `_get_dtype_plan(dtype)`, which is its own rule. `_keep_in_fp32_modules` counts only for
+    `float16`, and `_keep_in_fp32_modules_strict` for `float16` and `bfloat16`. A pattern is matched the way its loader does:
+    `*` becomes `.*`, the patterns are joined into one regular expression, and a name is kept when a `search()` finds one
+    anywhere in it (so `wo` also matches `layer.1.DenseReluDense.wo.weight`).
+
+    A model of diffusers has no `_get_dtype_plan`, but a list `_keep_in_fp32_modules` (or one name), which counts for every
+    dtype: a name is kept when one of the entries is one of the parts of the name between the dots (`norm1` keeps
+    `blocks.0.norm1.weight` and not `blocks.0.norm10.weight`). A model with neither keeps nothing."""
+    planner = getattr(model, "_get_dtype_plan", None)
+    skip = set(exclude)
+    names = [n for n, p in model.named_parameters() if p.is_floating_point()]
+    names += [n for n, b in model.named_buffers() if b.is_floating_point()]
+    names = set(names) - skip
+    if planner is None:
+        listed = getattr(model, "_keep_in_fp32_modules", None)
+        entries = {listed} if isinstance(listed, str) else set(listed or ())
+        return sorted(n for n in names if entries & set(n.split("."))) if entries else []
+    keep = planner(dtype)
+    if not keep:
+        return []
+    pattern = re.compile("|".join(f"(?P<g{i}>{glob.replace('*', '.*')})" for i, glob in enumerate(keep)))
+    return sorted(n for n in names if pattern.search(n))
 
 
 def _locate(model: nn.Module, name: str):

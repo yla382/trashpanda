@@ -141,7 +141,7 @@ first part of a name are paired. `key_map=` names tensors that none of this can 
 
 ## Formats
 
-Plain float weights (fp32, fp16, bf16), fp8 with or without a scale per weight, fp8 with a scale per 128 x 128 block
+Plain float weights (fp32, fp16, bf16; the weights that the model keeps in float32 by `_keep_in_fp32_modules`, such as the `wo` layers of a T5 in float16, stay float32 as in `transformers`), fp8 with or without a scale per weight, fp8 with a scale per 128 x 128 block
 (`X.weight_scale_inv`, as in the Qwen3-FP8 releases), and ComfyUI `int8_tensorwise` files (with or without ConvRot) are read.
 A block-wise fp8 weight waits at one byte per value with its grid of scales and is expanded to the compute dtype one block at a
 time; `fused_expand` and `fused_matmul` do not apply to it, so it uses the plain expansion. The `quantization_config` of such a

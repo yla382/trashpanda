@@ -196,7 +196,7 @@ trash-panda reads model weights from **safetensors** files, single or sharded.
 
 | Weights | Status | What happens |
 |---|---|---|
-| fp32, fp16, bf16 | Supported | Used as they are. Nothing is converted or quantized |
+| fp32, fp16, bf16 | Supported | Converted to the compute dtype, except the weights that the model's library keeps in float32 (`_keep_in_fp32_modules`), which stay float32. Nothing is quantized |
 | fp8, with a scale per weight (or none) | Supported | Stored at one byte per weight, so more of the model fits in fast memory |
 | fp8 with block-wise scales (`weight_scale_inv`, one scale per 128 x 128 block) | Supported | Stored at one byte per weight with its grid of scales, and expanded one block at a time. The fused kernels (`fused_expand`, `fused_matmul`) do not apply to it |
 | ComfyUI int8 (`int8_tensorwise`, with or without ConvRot) | Supported | Stored at one byte per weight, through `stage()`, `Coordinator` and both wrappers. Another ComfyUI format (for example nvfp4) is refused by name |

@@ -30,7 +30,7 @@ from .blocks import module_nbytes
 from .checkpoint import Checkpoint
 from .depth import DepthTuner
 from . import fp8_matmul
-from .formats import SCALE_SUFFIX, QuantInfo, expand
+from .formats import SCALE_SUFFIX, QuantInfo, expand, fp32_of
 from .hardware import _process_memory, _read_ram
 from .loader import OffloadState, _navigate
 from .order_file import order_path, read_order, write_order
@@ -860,7 +860,7 @@ class _Prefetcher:
         
 
 
-def _needs_wrapping(slots, scales, device: torch.device, dtype: torch.dtype, disk) -> bool:
+def _needs_wrapping(slots, scales, device: torch.device, dtype: torch.dtype, disk, fp32=frozenset()) -> bool:
     if disk is not None:
         return True
     for name, _owner, _leaf, _is_param, orig in slots:
@@ -868,7 +868,7 @@ def _needs_wrapping(slots, scales, device: torch.device, dtype: torch.dtype, dis
             return True
         if orig.device.type != device.type:
             return True
-        if orig.is_floating_point() and orig.dtype != dtype:
+        if orig.is_floating_point() and orig.dtype != (torch.float32 if name in fp32 else dtype):
             return True
     return False
 
@@ -913,6 +913,7 @@ def offload_blocks(
     quant: Optional[Dict[str, QuantInfo]] = None,
     fused_expand: Optional[bool] = None,
     fused_matmul: Optional[bool] = None,
+    fp32: Iterable[str] = (),
 ) -> OffloadHandle:
     """Low-level: wrap each block so its weights are expanded on `device` only while it runs.
 
@@ -926,8 +927,11 @@ def offload_blocks(
     given one entry, so pass it for a single block (install_offload() does).
     `fused_expand` expands scaled fp8 weights in one GPU kernel (default: the TRASH_PANDA_FUSED_EXPAND setting, off).
     `fused_matmul` leaves the fp8 weight of an nn.Linear unexpanded and multiplies by it in one kernel when a token is
-    decoded (default: the TRASH_PANDA_FUSED_MATMUL setting, off); see fp8_matmul.py."""
+    decoded (default: the TRASH_PANDA_FUSED_MATMUL setting, off); see fp8_matmul.py.
+    `fp32` names the weights of a block (relative to the block) that stay float32 whatever `compute_dtype` is; with it the
+    block is given one entry, so pass it for a single block (install_offload() does)."""
     cfg    = config.current()
+    fp32   = frozenset(fp32)
     fused  = cfg.fused_expand if fused_expand is None else bool(fused_expand)
     matmul = cfg.fused_matmul if fused_matmul is None else bool(fused_matmul)
     names  = list(names) if names is not None else None
@@ -956,7 +960,7 @@ def offload_blocks(
             slots.append((name, owner, leaf, False, b))
 
         reader = disk(block) if disk is not None else None
-        if not _needs_wrapping(slots, scales, dev, compute_dtype, reader):
+        if not _needs_wrapping(slots, scales, dev, compute_dtype, reader, fp32):
             def free_after_run(module, _inputs, _output, _label=label):
                 tr = prefetcher.tr
                 ran = None
@@ -1020,12 +1024,12 @@ def offload_blocks(
                 else:
                     raw, scale = orig, entry.scales.get(name)
                 q = entry.quant.get(name)
-                if matmul and fp8_matmul.wants(owner, leaf, is_param, raw, scale, q):
+                if matmul and name not in fp32 and fp8_matmul.wants(owner, leaf, is_param, raw, scale, q):
                     w8 = raw.to(dev, non_blocking=True)                    # stays fp8: the patched forward multiplies by it
                     owner._parameters[leaf] = nn.Parameter(w8, requires_grad=False)
                     fp8_matmul.patch(owner, w8, scale, compute_dtype, fused)
                     continue
-                t = expand(raw, scale, compute_dtype, dev, q, fused) if (raw.is_floating_point() or q is not None) else raw.to(dev)
+                t = expand(raw, scale, torch.float32 if name in fp32 else compute_dtype, dev, q, fused) if (raw.is_floating_point() or q is not None) else raw.to(dev)
 
                 if is_param:
                     owner._parameters[leaf]  = nn.Parameter(t, requires_grad=False)
@@ -1193,6 +1197,11 @@ def _block_quant(state, prefix: str) -> Dict[str, QuantInfo]:
     return {name[len(prefix):]: q for name, q in state.quant.items() if name.startswith(prefix)}
 
 
+def _block_fp32(model: nn.Module, prefix: str) -> frozenset:
+    """The weights of the block with parameter-name `prefix` that stay float32, under names relative to the block."""
+    return frozenset(name[len(prefix):] for name in fp32_of(model) if name.startswith(prefix))
+
+
 def install_offload(
     model: nn.Module,
     plan: Optional[Plan] = None,
@@ -1252,9 +1261,9 @@ def install_offload(
             pre.hold([name])                             # the weights are still being loaded; the hooks go in when they are
             _defer_block(
                 block, name, pre, handle,
-                lambda block=block, name=name, quant=_block_quant(state, b.prefix): offload_blocks(
+                lambda block=block, name=name, quant=_block_quant(state, b.prefix), fp32=_block_fp32(model, b.prefix): offload_blocks(
                     [block], device=dev, compute_dtype=cdt, prefetcher=pre, names=[name], hint=False, quant=quant,
-                    fused_expand=fused_expand, fused_matmul=fused_matmul,
+                    fused_expand=fused_expand, fused_matmul=fused_matmul, fp32=fp32,
                 ),
             )
             continue
@@ -1267,6 +1276,7 @@ def install_offload(
         handle.extend(offload_blocks(
             [block], device=dev, compute_dtype=cdt, disk=reader_factory, prefetcher=pre, names=[name],
             quant=_block_quant(state, b.prefix), fused_expand=fused_expand, fused_matmul=fused_matmul,
+            fp32=_block_fp32(model, b.prefix),
         ))
     if deferred is not None:
         loader = _BlockLoader(

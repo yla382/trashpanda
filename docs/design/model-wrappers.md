@@ -42,6 +42,24 @@ code works out while it builds the model (a rotary table, position ids) then hol
 whole model is built on the meta device. `transformers` 5 builds the whole model on the meta device and recomputes such buffers
 in its own initialization afterwards; here they keep the value from the construction.
 
+The dtype of those buffers has to be the one `transformers` gives them. It builds the model with the dtype it runs in as the
+default dtype, so a buffer that the code makes without naming a dtype (the `embed_scale` of Gemma2, the sinusoidal table of XGLM)
+is in that dtype, while a buffer that names its dtype (a rotary `inv_freq`) keeps it. `build_empty()` makes the real model with
+float32 as the default dtype, which gives exact values, builds a second one on the meta device the way `transformers` does, and
+gives each floating-point buffer the dtype it has there. A model that cannot be built on the meta device keeps the dtypes it was
+made with, with a warning. A diffusers model is built under the compute dtype as the default dtype, as `from_pretrained` does, and
+nothing is recomputed afterwards.
+
+## Weights kept in float32
+
+Some models name modules that stay in float32 whatever the compute dtype. `prepare_model()` asks the model's library, so the rule
+is the library's own. A `transformers` model answers `_get_dtype_plan(dtype)`: `_keep_in_fp32_modules` counts for `float16` only,
+`_keep_in_fp32_modules_strict` for `float16` and `bfloat16`, and a pattern matches when a regular-expression search finds it
+anywhere in the name (`*` is a wildcard), so T5 keeps `wo` in float16 and not in bfloat16. A diffusers model has a list
+`_keep_in_fp32_modules` that counts for every dtype and matches a whole part of a name between the dots. The names are left on the
+model (`Prepared.fp32`), and the loader, the planner and the hooks leave those weights alone: they are expanded to float32, are
+sized in float32 and are not given a `storage_dtype`. `fused_matmul` does not apply to them.
+
 A buffer that the file has nothing for is listed as *kept*. The kept buffers are given to `stream_load()` as `skip_prefixes`, so
 they are neither required nor loaded, and are moved to the device after the load. `release()` puts every buffer on the meta
 device, so the stages save the kept ones and put them back before each load.

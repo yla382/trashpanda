@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 
 from ..offload.checkpoint import Checkpoint
-from .meta import buffers_to_keep, tied_parameters
+from .meta import buffers_to_keep, fp32_names, tied_parameters
 from .names import Pairing, Renamer, pair_model
 from .shim import shim_module
 
@@ -40,6 +40,7 @@ class Prepared:
     folder: Optional[Path] = None
     device: Optional[torch.device] = None
     dtype: Optional[torch.dtype] = None
+    fp32: List[str] = field(default_factory=list)
 
 
 def prepare_model(model: nn.Module, path: Union[str, Path], *, device: torch.device, dtype: torch.dtype, key_map: Any = None,
@@ -60,6 +61,8 @@ def prepare_model(model: nn.Module, path: Union[str, Path], *, device: torch.dev
     names = pairing.key_map() if pairing is not None else None
     kept = buffers_to_keep(model, path, names)
     ties = tied_parameters(model)
+    fp32 = fp32_names(model, dtype, exclude=kept)
+    model._trash_panda_fp32 = frozenset(fp32)
     shim_module(model, device, dtype, guard_to=guard_to)
     return Prepared(model=model, path=path, key_map=names, kept=kept, ties=ties, pairing=pairing, folder=folder,
-                    device=device, dtype=dtype)
+                    device=device, dtype=dtype, fp32=fp32)

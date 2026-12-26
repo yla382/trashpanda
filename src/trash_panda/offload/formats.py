@@ -369,6 +369,13 @@ def cast_at_load(dtype: Optional[torch.dtype], compute_dtype: torch.dtype, stora
             and not has_scale and dtype != compute_dtype and itemsize(dtype) == itemsize(compute_dtype))
 
 
+def fp32_of(model) -> frozenset:
+    """The names of the weights that stay float32 whatever the compute dtype (`_keep_in_fp32_modules` of transformers; see
+    common/meta.py, fp32_names()). prepare_model() leaves them on the model, and stream_load(), plan() and install_offload()
+    read them here, so no caller has to pass them on. Empty for a model that has none."""
+    return getattr(model, "_trash_panda_fp32", frozenset())
+
+
 def expanded_nbytes(shape: Sequence[int], dtype: Optional[torch.dtype], compute_dtype: torch.dtype,
                     quantized: bool = False) -> int:
     """Bytes a tensor occupies once expanded to the compute dtype. `quantized` is True for an int8 weight, which expands to

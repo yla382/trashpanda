@@ -38,6 +38,7 @@ from .formats import (
     cast_at_load,
     classify,
     expand,
+    fp32_of,
     is_block_scale,
     is_fp8,
     parse_comfy_quant,
@@ -270,6 +271,7 @@ def stream_load(
     disk_prefixes, skip_prefixes = tuple(disk_prefixes), tuple(skip_prefixes)
     defer_prefixes = tuple(defer_prefixes)
 
+    fp32 = fp32_of(model)                                    # weights that stay float32 whatever the compute dtype
     expected = {n for n, _ in model.named_parameters()} | {n for n, _ in model.named_buffers()}
     skipped = {n for n in expected if n.startswith(skip_prefixes)} if skip_prefixes else set()
     quant_device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -307,14 +309,15 @@ def stream_load(
         else:
             raw, scale = preloaded
         qinfo = quants.get(target)                          # not None for an int8 weight with a comfy_quant json
+        tdt = torch.float32 if target in fp32 else cdt      # the dtype this tensor runs in
         kind = classify(raw.dtype, has_scale, qinfo, scale is not None and is_block_scale(raw.shape, scale.shape)) if (raw.is_floating_point() or qinfo is not None) else None
 
         if tier == "normal":
-            tensor = expand(raw, scale, cdt, device, qinfo) if (raw.is_floating_point() or qinfo is not None) else raw.to(device)
+            tensor = expand(raw, scale, tdt, device, qinfo) if (raw.is_floating_point() or qinfo is not None) else raw.to(device)
             _assign(model, target, tensor)
             report.add("normal", tensor.numel() * tensor.element_size())
         else:
-            if kind == Kind.CAST and sdt is not None:
+            if kind == Kind.CAST and sdt is not None and target not in fp32:
                 if is_fp8(sdt) and should_quantize(key, tuple(raw.shape)):
                     raw, scale = quantize_fp8(raw.to(quant_device), sdt)
                     kind = Kind.FP8_SCALED
@@ -325,8 +328,8 @@ def stream_load(
             raw = to_dest(raw, dest)
             if tier == "ram" and pin:
                 raw = _pin(raw)
-            if tier == "gpu_raw" and kind == Kind.CAST and cast_at_load(raw.dtype, cdt, sdt, scale is not None):
-                raw = raw.to(cdt)                           # once, on the device, instead of on every run (cast_at_load)
+            if tier == "gpu_raw" and kind == Kind.CAST and cast_at_load(raw.dtype, tdt, None if target in fp32 else sdt, scale is not None):
+                raw = raw.to(tdt)                           # once, on the device, instead of on every run (cast_at_load)
             _assign(model, target, raw)
             nbytes = raw.numel() * raw.element_size()
             if scale is not None:

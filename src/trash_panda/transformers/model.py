@@ -93,7 +93,7 @@ class TrashPandaModel:
             device = with_device_index(device)
         dtype = parse_dtype(compute_dtype) or torch.bfloat16
 
-        model = build_empty(model_class, config)
+        model = build_empty(model_class, config, dtype)
         prepared = prepare_model(model, path, device=device, dtype=dtype, key_map=key_map, renamer=library_renames,
                                  guard_to=standalone,
                                  always_pair=always_pair, folder=folder)

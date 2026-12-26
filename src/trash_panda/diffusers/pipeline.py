@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 
 from ..common.classes import named_class, split_class_and_source
-from ..common.meta import build_empty, empty_weights
+from ..common.meta import build_empty, default_dtype, empty_weights
 from ..common.prepare import prepare_model
 from ..common.weights import find_weights
 from ..offload.formats import parse_dtype
@@ -78,13 +78,15 @@ def _is_model(cls) -> bool:
     return isinstance(cls, type) and issubclass(cls, nn.Module)
 
 
-def _placeholder(cls: type, folder: Path) -> nn.Module:
+def _placeholder(cls: type, folder: Path, dtype: Optional[torch.dtype] = None) -> nn.Module:
     """The model of class `cls` built from the config in `folder`, with its parameters on the meta device and its buffers
     real, in evaluation mode as `from_pretrained()` leaves a model: a diffusers model (`load_config`, `from_config`) or a
-    transformers model (`config_class`, built by build_empty())."""
+    transformers model (`config_class`, built by build_empty()). `dtype` is the dtype the model runs in. diffusers builds a
+    model with it as the default dtype (`from_pretrained`, `torch_dtype`), so a buffer that the code makes without naming a
+    dtype comes out in it, and nothing works the values out again; a diffusers model is built the same way here."""
     if hasattr(cls, "load_config") and hasattr(cls, "from_config"):
         config = cls.load_config(str(folder))
-        with empty_weights():
+        with empty_weights(), default_dtype(dtype):
             return cls.from_config(config).eval()
     config_class = getattr(cls, "config_class", None)
     if config_class is not None and hasattr(cls, "_from_config"):
@@ -174,7 +176,7 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
             prepared = TrashPandaModel.prepare(models[name], folder / name, weights=path, compute_dtype=dtype, device=device,
                                                always_pair=False, standalone=False)
         else:
-            prepared = prepare_model(_placeholder(models[name], folder / name), path, device=device, dtype=dtype,
+            prepared = prepare_model(_placeholder(models[name], folder / name, dtype), path, device=device, dtype=dtype,
                                      renamer=_diffusers_renamer if models_library[name] == "diffusers" else None,
                                      always_pair=False)
         components[name] = Component(prepared.model, prepared.path, key_map=prepared.key_map, options=options,

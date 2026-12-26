@@ -44,7 +44,8 @@ model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "Qwen/Qwen3-8B", m
 
 Everything that needs no weights. Returns a `Prepared` (`trash_panda.common.prepare`): `model` (the placeholder: parameters on
 the meta device, real buffers, `dtype` and `device` set), `path` (the weight file or its index), `key_map`, `kept` (the
-buffers that the file has nothing for), `ties` (the groups of tied weights), `pairing`, `folder`, `device` and `dtype`.
+buffers that the file has nothing for), `ties` (the groups of tied weights), `pairing`, `folder`, `device`, `dtype` and `fp32` (the
+names of the weights that the model's library keeps in float32, which stay float32 whatever the compute dtype).
 
 It takes the arguments of `from_pretrained()` that concern the source, the dtype and the names (`model_class` can be left out here too), and two more:
 

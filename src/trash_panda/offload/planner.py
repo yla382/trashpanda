@@ -18,7 +18,7 @@ from . import config
 from ..common.names import scale_key_of, weight_of_scale
 from .blocks import BlockGroup, find_blocks
 from .checkpoint import Checkpoint, name_resolver
-from .formats import cast_at_load, expanded_nbytes, is_fp8, parse_dtype, stored_dtype, stored_nbytes
+from .formats import cast_at_load, expanded_nbytes, fp32_of, is_fp8, parse_dtype, stored_dtype, stored_nbytes
 from .hardware import Hardware, detect_hardware
 from .report import fmt_bytes
 
@@ -384,6 +384,7 @@ def plan(
         # -- sizes from the checkpoint headers
     skip = tuple(skip_prefixes)
     names = _model_names(ck, model, key_map)
+    fp32 = fp32_of(model)                                # weights that stay float32 whatever the compute dtype
     skipped = {k for k, n in names.items() if skip and n is not None and n.startswith(skip)}
     blocks: List[BlockPlan] = []
     in_block = set()
@@ -398,19 +399,21 @@ def plan(
             on_gpu = streamed = False                  # converted as it runs, when resident / when streamed
             for k in keys:
                 info = ck.info(k)
+                kept32 = names.get(k) in fp32                           # runs in float32, and is not stored in another dtype
+                kdt, ksdt = (torch.float32, None) if kept32 else (cdt, sdt)
                 in_block.add(k)
-                stored += stored_nbytes(k, info.shape, info.torch_dtype, info.nbytes, sdt)
+                stored += stored_nbytes(k, info.shape, info.torch_dtype, info.nbytes, ksdt)
                 if not _is_scale_key(k, ck) and not k.endswith(".comfy_quant"):
                     int8 = _is_int8_weight(k, ck)
-                    expanded += expanded_nbytes(info.shape, info.torch_dtype, cdt, quantized=int8)
-                    waits = stored_dtype(k, info.shape, info.torch_dtype, sdt)
+                    expanded += expanded_nbytes(info.shape, info.torch_dtype, kdt, quantized=int8)
+                    waits = stored_dtype(k, info.shape, info.torch_dtype, ksdt)
                     if int8:                           # expanded on the GPU on every run, like fp8
                         streamed = on_gpu = True
                     elif waits is not None and waits.is_floating_point:
                         scaled = scale_key_of(k, ck) is not None or (is_fp8(waits) and not is_fp8(info.torch_dtype))
-                        if scaled or waits != cdt:
+                        if scaled or waits != kdt:
                             streamed = True
-                            on_gpu = on_gpu or not cast_at_load(waits, cdt, sdt, scaled)
+                            on_gpu = on_gpu or not cast_at_load(waits, kdt, ksdt, scaled)
             blocks.append(BlockPlan(prefix, Tier.RAM, stored, expanded, expands_streamed=streamed, expands_on_gpu=on_gpu))
 
     other = 0
@@ -418,7 +421,8 @@ def plan(
         if k in in_block or k in skipped or k.endswith(".comfy_quant") or _is_scale_key(k, ck):
             continue
         info = ck.info(k)
-        other += expanded_nbytes(info.shape, info.torch_dtype, cdt, quantized=_is_int8_weight(k, ck))
+        kdt = torch.float32 if names.get(k) in fp32 else cdt
+        other += expanded_nbytes(info.shape, info.torch_dtype, kdt, quantized=_is_int8_weight(k, ck))
 
     # -- budgets
     activation = parse_bytes(activation_vram)
