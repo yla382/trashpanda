@@ -72,10 +72,10 @@
 - fp8 checkpoints with block-wise scales (`weight_scale_inv`, one scale per 128 x 128 block) are read ✅
 - Checkpoints with the same file name no longer overwrite each other's order file when `order_file_destination` is shared ✅
 
-## Milestone 10: Loading more real models - Planned
+## Milestone 10: Loading more real models - In progress
 
 - Weights that a model keeps in float32 (`_keep_in_fp32_modules`) and buffers that the file lacks are checked on a real model: it runs and gives the same output as plain `transformers` ✅
-- `max_context` and a staged `generate()` size the cache of a model with sliding-window layers, checked against the cache that `transformers` builds for a real model (linear attention and compressed keys stay refused)
+- `max_context` and a staged `generate()` size the cache of a model with sliding-window layers, checked against the cache that `transformers` builds for a real model (linear attention and compressed keys stay refused) ✅
 - Files whose layers the model's library fuses or splits (a fused `qkv`, merged experts) load: the conversions are applied one tensor at a time while the weights stream in
 - A repo id with `local_files_only=True` loads a cached snapshot that lacks files the wrappers never fetch (`.gitattributes`, `README.md`)
 - ControlNet, and other components nested inside a component, run in a staged pipeline next to the diffusion model

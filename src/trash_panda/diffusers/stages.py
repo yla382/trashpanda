@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 
 from ..offload import Coordinator, Step, parse_dtype
-from ..transformers.kv_cache import call_tokens, kv_cache_bytes
+from ..transformers.kv_cache import _rows_and_length, call_tokens, kv_cache_bytes
 from ..common.meta import buffers_to_keep, place_buffers, restore_buffers, save_buffers, tie_parameters, tied_parameters
 
 METHODS = ("forward", "encode", "decode", "generate")   # the entry points of a model that a pipeline calls
@@ -149,7 +149,7 @@ class Stages:
         """The VRAM that the KV cache of this generate() call needs: sized from the prompt and `max_new_tokens` by the sizing
         that TrashPandaModel uses, in the compute dtype of the component. 0 when the call cannot be sized (no tensor
         input, no length given, no config): it then runs with no room kept, as it did before. A cache layout that cannot be
-        sized (sliding window, linear attention, compressed keys) raises NotImplementedError that names the component."""
+        sized (linear attention, compressed keys, a different shape per layer) raises NotImplementedError that names the component."""
         component = self.components[name]
         config = getattr(component.module, "config", None)
         found = call_tokens(component.module, args, kwargs) if config is not None else None
@@ -158,7 +158,7 @@ class Stages:
         rows, total = found
         dtype = parse_dtype(component.options.get("compute_dtype")) or torch.bfloat16
         try:
-            return kv_cache_bytes(config, total, batch=rows, dtype=dtype)
+            return kv_cache_bytes(config, total, batch=rows, dtype=dtype, prompt=_rows_and_length(args, kwargs)[1])
         except NotImplementedError as err:
             raise NotImplementedError(f"generate() of the component {name!r} was refused before anything was loaded: {err}") from err
 

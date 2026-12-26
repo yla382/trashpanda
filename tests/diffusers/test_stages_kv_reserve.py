@@ -107,7 +107,7 @@ def test_every_generate_call_is_planned_for_its_own_cache(parts, reserves):
 
 
 @pytest.mark.parametrize("extra, said", [({"use_sliding_window": True}, "sliding window"),
-                                         ({"layer_types": ["full_attention", "sliding_attention"]}, "sliding_attention"),
+                                         ({"layer_types": ["full_attention", "linear_attention"]}, "linear_attention"),
                                          ({"kv_lora_rank": 512}, "compressed keys")])
 def test_a_cache_layout_that_cannot_be_sized_is_refused_before_anything_loads(parts, reserves, extra, said):
     lm = parts.modules["lm"]
@@ -126,3 +126,14 @@ def test_a_cache_layout_that_cannot_be_sized_is_not_refused_without_a_generate_c
     parts.modules["lm"].config = SimpleNamespace(**vars(CONFIG), use_sliding_window=True)
     with parts.stages:
         parts.modules["lm"](x())                                      # forward needs no cache
+
+
+def test_a_sliding_window_component_is_sized_with_the_prompt_of_the_call(parts, reserves):
+    lm = parts.modules["lm"]
+    lm.config = SimpleNamespace(**vars(CONFIG), layer_types=["sliding_attention", "full_attention"], sliding_window=4)
+    with parts.stages:
+        lm.generate(x(), max_new_tokens=100)                          # prompt 3 tokens per row, 103 in all
+    prompt = x().shape[1]
+    total = prompt + 100
+    assert [r for _, r in reserves] == [kv_cache_bytes(lm.config, total, batch=x().shape[0], dtype=torch.float32, prompt=prompt)]
+    assert reserves[0][1] < cache(total, rows=x().shape[0])           # the sliding layer holds less than the full one

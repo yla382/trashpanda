@@ -23,8 +23,9 @@ attribute (see [below](#the-model-after-loading)). It calls [`prepare()`](#prepa
 | `key_map` | `None` | checkpoint key to model name, a dict or a function. It is used first, before the rules of the library |
 | `order` | `None` | names of the blocks that run first, as for [`install_offload()`](handles.md#trash_panda.offload.hooks.install_offload) |
 | `order_file_destination` | `None` | the folder of the order file (default: next to the weights) |
-| `max_context` | `None` | the longest sequence (prompt and new tokens) that `generate()` will run. The size of its KV cache is worked out from the config and added to `reserve_vram`, and `model.generate()` raises a `ValueError` for a longer call. `None` keeps nothing for a cache and does not check `generate()`. Raises `NotImplementedError` for a model whose cache is not sized (sliding window, linear attention, compressed keys) |
+| `max_context` | `None` | the longest sequence (prompt and new tokens) that `generate()` will run. The size of its KV cache is worked out from the config and added to `reserve_vram`, and `model.generate()` raises a `ValueError` for a longer call. `None` keeps nothing for a cache and does not check `generate()`. A sliding-window layer is sized at its window, or at the prompt when that is longer (see `max_prompt`). Raises `NotImplementedError` for a model whose cache is not sized (linear attention, compressed keys, layers with different shapes) |
 | `max_batch` | `1` | the most sequences (beams and returned sequences count) that `generate()` will run, for the room kept with `max_context` |
+| `max_prompt` | `None` | the longest prompt (tokens of one sequence) that `generate()` will be given, from 1 to `max_context`; it needs `max_context`. A sliding-window layer keeps the storage of the whole prompt until it sees the next token, so without a bound the room kept for such a layer is as large as for a full-attention layer. With it, the room is the window or the prompt, whichever is larger, and `model.generate()` raises a `ValueError` for a longer prompt. `ValueError` when it is given without `max_context` or is above it. It changes nothing for a model without sliding layers |
 | `pin_ram` | `None` | keep the streamed blocks in page-locked (pinned) memory, so they copy to the GPU about 2.5 times faster (see [`stream_load()`](loading.md)). `None` uses the `pin_ram` setting, which is off |
 | `fused_expand` | `None` | expand scaled fp8 weights (`storage_dtype="fp8"`) in one GPU kernel, with the same values. `None` uses the `fused_expand` setting, which is off. See [storage dtype](../guides/storage-dtype.md) |
 | `fused_matmul` | `None` | multiply by the fp8 weight of an `nn.Linear` straight from fp8 when one token (or one token of each of up to 16 sequences) is decoded. `None` uses the `fused_matmul` setting, which is off |
@@ -63,7 +64,7 @@ It takes the arguments of `from_pretrained()` that concern the source, the dtype
 
 Plans, reads the weights of a `Prepared` into its model, puts the kept buffers on the device, ties the shared weights again and
 installs the hooks. Returns the model, with `model.trash_panda`. The arguments are `prepared`, `order`,
-`order_file_destination`, `max_context`, `max_batch`, `pin_ram`, `fused_expand`, `fused_matmul` and `**plan_options`, as above.
+`order_file_destination`, `max_context`, `max_batch`, `max_prompt`, `pin_ram`, `fused_expand`, `fused_matmul` and `**plan_options`, as above.
 
 ## The model after loading
 
@@ -83,7 +84,7 @@ installs the hooks. Returns the model, with `model.trash_panda`. The arguments a
 | Raised | When |
 |---|---|
 | `NameMismatch` (`trash_panda.common.names`, a `ValueError`) | a weight of the model has no tensor in the file, a tensor has another shape than its weight, two tensors fill one weight, or a tensor would have to be fused or split. The message lists each problem |
-| `NotImplementedError` | the model has a `quantization_config` other than `fp8` with `weight_block_size` `[128, 128]`, or the file has weights in a format that is not read yet (`qweight`, `qzeros`, `absmax`, `quant_map`), or the file has a ComfyUI weight in a format other than `int8_tensorwise` (named in the message; raised when the weights are read), or `max_context` is given and the model's KV cache cannot be sized (sliding window, linear attention, compressed keys; the message says which) |
+| `NotImplementedError` | the model has a `quantization_config` other than `fp8` with `weight_block_size` `[128, 128]`, or the file has weights in a format that is not read yet (`qweight`, `qzeros`, `absmax`, `quant_map`), or the file has a ComfyUI weight in a format other than `int8_tensorwise` (named in the message; raised when the weights are read), or `max_context` is given and the model's KV cache cannot be sized (linear attention, compressed keys, layers with different shapes; the message says which) |
 | `FileNotFoundError` | there are no safetensors weights called `model` (the message says what the folder has), or none of the `variant` that was asked for |
 | `ValueError` | `source` is neither a folder nor a repo id, `hub=False` was given for something that is not a folder, or the repo has only variants of its weights and none was asked for |
 | `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |

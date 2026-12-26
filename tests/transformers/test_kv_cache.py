@@ -33,7 +33,7 @@ def test_missing_numbers_fall_back_and_a_text_config_is_found():
 
 
 def test_layouts_that_are_not_sized_are_refused_and_an_unreadable_config_too():
-    for extra, said in (({"layer_types": ["full_attention", "linear_attention"]}, "layer_types: full_attention, linear_attention"),
+    for extra, said in (({"layer_types": ["full_attention", "linear_attention"]}, "layer_types: linear_attention"),
                         ({"use_sliding_window": True}, "sliding window"),
                         ({"kv_lora_rank": 512}, "compressed keys")):
         with pytest.raises(NotImplementedError, match="cannot be sized") as refused:
@@ -42,6 +42,56 @@ def test_layouts_that_are_not_sized_are_refused_and_an_unreadable_config_too():
         assert "max_context" not in str(refused.value)                 # the staged path has no such argument
     with pytest.raises(ValueError):
         kv_cache_bytes(SimpleNamespace(), 10)
+
+
+# 2 KV heads of 4: 2 * 2 * 4 * 2 bytes = 32 bytes a token and layer in bfloat16
+SMALL = dict(num_attention_heads=2, num_key_value_heads=2, head_dim=4, hidden_size=8)
+PER_TOKEN = 2 * 2 * 4 * 2
+
+
+def small(layer_types, **extra):
+    return SimpleNamespace(num_hidden_layers=len(layer_types), layer_types=layer_types, **SMALL, **extra)
+
+
+def test_sliding_layers_hold_the_window_and_the_storage_of_the_prompt():
+    cfg = small(["sliding_attention"] * 5 + ["full_attention"], sliding_window=512)               # Gemma 3 shape
+    assert kv_cache_bytes(cfg, 8192, prompt=100) == PER_TOKEN * (5 * 512 + 8192)                  # steady state: the window
+    assert kv_cache_bytes(cfg, 8192, prompt=3000) == PER_TOKEN * (5 * 3000 + 8192)                # the view keeps the prompt
+    assert kv_cache_bytes(cfg, 8192) == PER_TOKEN * 6 * 8192                                      # no prompt given: worst case
+    assert kv_cache_bytes(cfg, 300, prompt=100) == PER_TOKEN * 6 * 300                            # shorter than the window
+    assert kv_cache_bytes(cfg, 8192, prompt=100, batch=3) == 3 * PER_TOKEN * (5 * 512 + 8192)
+    assert kv_cache_bytes(cfg, 8192, prompt=99999) == PER_TOKEN * 6 * 8192                        # the prompt cannot pass max_context
+
+
+def test_a_per_layer_view_of_equal_layers_is_sized_and_one_with_different_shapes_is_not():
+    cfg = small(["sliding_attention", "full_attention"], sliding_window=16)
+    cfg.per_layer_config = [SimpleNamespace(**vars(cfg)) for _ in range(2)]                  # what transformers 5 gives always
+    assert kv_cache_bytes(cfg, 100, prompt=1) == PER_TOKEN * (16 + 100)
+    cfg.per_layer_config[1].num_key_value_heads = 1
+    with pytest.raises(NotImplementedError, match="different shapes"):
+        kv_cache_bytes(cfg, 100)
+
+
+def test_chunked_layers_use_the_chunk_size_and_dummy_layers_hold_nothing():
+    cfg = small(["chunked_attention", "full_attention", "dummy"], attention_chunk_size=64)
+    assert kv_cache_bytes(cfg, 1000, prompt=10) == PER_TOKEN * (64 + 1000)
+
+
+def test_layer_types_are_worked_out_from_the_window_the_way_transformers_does():
+    base = dict(num_hidden_layers=3, **SMALL)
+    assert kv_cache_bytes(SimpleNamespace(**base, sliding_window=16), 100, prompt=1) == PER_TOKEN * 3 * 16     # Mistral shape
+    assert kv_cache_bytes(SimpleNamespace(**base, sliding_window=16, use_sliding_window=False), 100) == PER_TOKEN * 3 * 100  # Qwen2 off
+    assert kv_cache_bytes(SimpleNamespace(**base, sliding_window=None), 100) == PER_TOKEN * 3 * 100
+
+
+def test_a_sliding_layer_without_a_window_and_other_layouts_are_refused():
+    for cfg, said in ((small(["sliding_attention", "full_attention"]), "no window size"),
+                      (small(["full_attention"], per_layer_config={0: {"head_dim": 8}}), "per_layer_config"),
+                      (small(["full_attention", "heavily_compressed_attention"], sliding_window=8), "heavily_compressed_attention"),
+                      (SimpleNamespace(num_hidden_layers=3, layer_types=["full_attention"], **SMALL), "3 layers")):
+        with pytest.raises(NotImplementedError, match="cannot be sized") as refused:
+            kv_cache_bytes(cfg, 10)
+        assert said in str(refused.value)
 
 
 class CacheLM(FakeLM):
@@ -102,3 +152,27 @@ def test_the_defaults_of_the_generation_config_count_and_an_input_that_is_not_a_
         model.generate(input_ids=ids)                  # max_length 20 from the generation config
     assert model.generate(input_ids=ids, max_new_tokens=5) == "ok"
     assert model.generate("text") == "ok"              # the length cannot be told: it is not checked
+
+
+def test_max_prompt_sizes_sliding_layers_and_bounds_the_prompt(tmp_path):
+    class SlidingLM(CacheLM):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2, head_dim=8,
+                                          layer_types=["sliding_attention", "full_attention"], sliding_window=16)
+
+    def build(**kw):
+        return TrashPandaModel.from_pretrained(SlidingLM, save(reference(SlidingLM), tmp_path), **{**CPU, **kw})
+
+    per_token = 2 * 2 * 8 * 4                                                              # one layer, float32
+    worst = build(max_context=100).trash_panda.plan.reserve_bytes
+    bounded = build(max_context=100, max_prompt=10)
+    assert worst == per_token * 2 * 100
+    assert bounded.trash_panda.plan.reserve_bytes == per_token * (16 + 100) and bounded.trash_panda.max_prompt == 10
+    ids = torch.zeros(1, 10, dtype=torch.long)
+    assert bounded.generate(input_ids=ids, max_new_tokens=50) == "ok"
+    with pytest.raises(ValueError, match="max_prompt"):
+        bounded.generate(input_ids=torch.zeros(1, 11, dtype=torch.long), max_new_tokens=5)
+    for bad in ({"max_prompt": 5}, {"max_context": 10, "max_prompt": 11}, {"max_context": 10, "max_prompt": 0}):
+        with pytest.raises(ValueError, match="max_prompt"):
+            build(**bad)

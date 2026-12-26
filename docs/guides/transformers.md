@@ -57,6 +57,7 @@ that exists is used as a folder; `hub=True` and `hub=False` force one or the oth
 | `key_map` | `None` | Checkpoint name to model name, for names that the pairing cannot find by itself. It goes first |
 | `max_context` | `None` | The longest sequence (prompt and new tokens) that `generate()` will run. The plan keeps room for its KV cache, and `generate()` refuses a longer call: see [below](#long-contexts-and-the-kv-cache) |
 | `max_batch` | `1` | The most sequences that `generate()` will run at once, for the room kept with `max_context` |
+| `max_prompt` | `None` | The longest prompt that `generate()` will be given, for a model with sliding-window layers: see [below](#long-contexts-and-the-kv-cache) |
 | `pin_ram` | `None` | Keep the streamed blocks in pinned memory so they copy to the GPU faster: see [below](#faster-streaming-with-pinned-memory). `None` uses the setting, which is off |
 | `storage_dtype`, `fused_expand`, `fused_matmul` | `"auto"`, `None`, `None` | Store the weights as fp8 (half the size of bf16) and expand or multiply them quickly: see [storage dtype](storage-dtype.md). `storage_dtype` is an argument of `plan()` |
 | `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ... | | The arguments of [`plan()`](../reference/planning.md#trash_panda.offload.planner.plan) |
@@ -83,9 +84,19 @@ The plan summary shows it.
   `num_return_sequences` count as sequences. `generate()` raises a `ValueError` before it runs when the sequences times their
   tokens are more than `max_batch * max_context`. A call that goes around `generate()`, such as a forward pass with a cache of
   your own, is not checked.
-* A model whose layers do not all keep a full key and a value for each token (sliding window, linear attention, compressed
-  keys) is refused with a `NotImplementedError` when `max_context` is given, because its cache is not sized yet. The message says
-  which layout it is.
+* A sliding-window layer (Gemma 3, Mistral) keeps only its window of tokens once it is decoding, but right after the prompt it
+  still holds the storage of the whole prompt until it has seen the next token. So the room kept for it is the window or the
+  prompt, whichever is larger. `generate()` is not told the prompt in advance, so without a bound the prompt counts as the whole
+  `max_context` and a sliding layer is sized like a full one. Give the longest prompt you will send as `max_prompt` and the
+  sliding layers are sized at the window (or that prompt); `generate()` then refuses a longer prompt:
+
+  ```python
+  model = TrashPandaModel.from_pretrained(AutoModelForCausalLM, "google/gemma-3-1b-it", max_context=8192, max_prompt=1000)
+  ```
+
+* A model with linear-attention layers, compressed keys (`kv_lora_rank`) or layers with different shapes (`per_layer_config`) is
+  refused with a `NotImplementedError` when `max_context` is given, because its cache is not sized yet. The message says which
+  layout it is.
 * Without `max_context` nothing is kept for the cache and `generate()` is not checked, as before.
 
 ## Faster streaming with pinned memory

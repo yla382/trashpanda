@@ -104,7 +104,7 @@ class TrashPandaModel:
     @classmethod
     def load(cls, prepared: Prepared, *, order: Optional[Sequence[str]] = None,
              order_file_destination: Union[None, str, Path] = None, max_context: Optional[int] = None, max_batch: int = 1,
-             pin_ram: Optional[bool] = None, fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None,
+             max_prompt: Optional[int] = None, pin_ram: Optional[bool] = None, fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None,
              **plan_options):
         """Plan, read the weights of a Prepared into its model, and install the hooks. Returns the model, with
         `model.trash_panda` (the plan, the handle, the load report, the pairing, `release()`).
@@ -114,6 +114,11 @@ class TrashPandaModel:
                   The size of the KV cache for them is worked out from the model's config and kept free of weights (it is added
                   to `reserve_vram`), and `model.generate()` refuses a call that is longer. Default None: nothing is kept for
                   a cache, and generate() is not checked
+        max_prompt   the longest prompt (tokens of one sequence) that generate() will be given, at most `max_context`. A model
+                  with sliding-window layers holds the storage of the whole prompt until it has seen the next token, so the
+                  room kept for its cache is as large as a full-attention cache unless the prompt is bounded. With it, the room
+                  is `max(max_prompt, window)` tokens for a sliding layer, and `model.generate()` refuses a longer prompt.
+                  Default None: the prompt may be as long as `max_context`. It does not change a model without sliding layers
         pin_ram   keep the streamed blocks in page-locked memory, so they copy to the GPU at the speed of the bus (see
                   stream_load()). Default None: the TRASH_PANDA_PIN_RAM setting, off
         fused_expand   expand scaled fp8 weights (`storage_dtype="fp8"`) in one GPU kernel instead of several passes. The same
@@ -124,8 +129,10 @@ class TrashPandaModel:
                   compiler, and falls back to expanding without them. Default None: the TRASH_PANDA_FUSED_MATMUL setting, off
         **plan_options   the arguments of plan(): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ..."""
         model = prepared.model
+        if max_prompt is not None and (max_context is None or not 1 <= max_prompt <= max_context):
+            raise ValueError("max_prompt needs a max_context, and must be between 1 and max_context.")
         if max_context is not None:
-            cache = kv_cache_bytes(model.config, max_context, batch=max_batch, dtype=prepared.dtype)
+            cache = kv_cache_bytes(model.config, max_context, batch=max_batch, dtype=prepared.dtype, prompt=max_prompt)
             plan_options["reserve_vram"] = (parse_bytes(plan_options.get("reserve_vram")) or 0) + cache
         p = plan(model, prepared.path, key_map=prepared.key_map, skip_prefixes=prepared.kept, compute_dtype=prepared.dtype,
                  **plan_options)
@@ -137,9 +144,10 @@ class TrashPandaModel:
                                  fused_matmul=fused_matmul)
         model.trash_panda = SimpleNamespace(plan=p, handle=handle, report=report, pairing=prepared.pairing,
                                             folder=prepared.folder, release=lambda: release(model, handle),
-                                            max_context=max_context, max_batch=max_batch)
+                                            max_context=max_context, max_batch=max_batch,
+                                            max_prompt=max_prompt)
         if max_context is not None:
-            guard_generate(model, max_context, max_batch)
+            guard_generate(model, max_context, max_batch, max_prompt)
         return model
 
     @classmethod
@@ -149,8 +157,8 @@ class TrashPandaModel:
                         order: Optional[Sequence[str]] = None, order_file_destination: Union[None, str, Path] = None,
                         hub: Optional[bool] = None, revision: Optional[str] = None, token: Optional[str] = None,
                         cache_dir: Union[None, str, Path] = None, local_files_only: bool = False,
-                        max_context: Optional[int] = None, max_batch: int = 1, pin_ram: Optional[bool] = None,
-                        fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None, **plan_options):
+                        max_context: Optional[int] = None, max_batch: int = 1, max_prompt: Optional[int] = None,
+                        pin_ram: Optional[bool] = None, fused_expand: Optional[bool] = None, fused_matmul: Optional[bool] = None, **plan_options):
         """The model in `source`, an instance of `model_class` (a class of transformers or an auto class), loaded and ready.
 
         model_class   the class to build. It can be left out: `from_pretrained("Qwen/Qwen3-8B")` builds the class that the first
@@ -165,7 +173,7 @@ class TrashPandaModel:
         key_map   checkpoint key -> model name, a dict or a function, for names that the pairing cannot find itself; it goes
                   before the library's rules
         order, order_file_destination   as for install_offload()
-        max_context, max_batch   as for load(): the room kept for the KV cache, and the check on generate()
+        max_context, max_batch, max_prompt   as for load(): the room kept for the KV cache, and the check on generate()
         pin_ram, fused_expand, fused_matmul   as for load(): the streamed blocks in page-locked memory, the one-kernel expansion
                   of fp8, and the multiplication straight from fp8
         **plan_options   the arguments of plan(): `max_vram`, `max_ram`, `resident_blocks`, `lookahead`, ...
@@ -176,5 +184,5 @@ class TrashPandaModel:
                                key_map=key_map, hub=hub, revision=revision, token=token, cache_dir=cache_dir,
                                local_files_only=local_files_only)
         return cls.load(prepared, order=order, order_file_destination=order_file_destination, max_context=max_context,
-                        max_batch=max_batch, pin_ram=pin_ram, fused_expand=fused_expand,
-                        fused_matmul=fused_matmul, **plan_options)
+                        max_batch=max_batch, max_prompt=max_prompt, pin_ram=pin_ram,
+                        fused_expand=fused_expand, fused_matmul=fused_matmul, **plan_options)

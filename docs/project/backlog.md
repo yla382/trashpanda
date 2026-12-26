@@ -66,11 +66,16 @@ the speed of the card's memory, so a token is still two to three times that floo
 * **Computing the RAM tier on the CPU** instead of copying it to the GPU, as llama.cpp does, for token-by-token
   generation
 * **Batching for language models**, so one weight copy serves many sequences
-* **Sizing the other cache layouts.** `max_context` and a staged `generate()` size the cache of a model whose layers all keep a
-  full key and value per token. A model with linear attention or compressed keys (MLA) is refused with a message that says which
+* **Sizing the other cache layouts.** `max_context` and a staged `generate()` size the cache of a model whose layers keep a
+  full key and value per token or slide over a window. A model with linear attention or compressed keys (MLA) is refused with a message that says which
   one it is, because a guess would be wrong in either direction. Supporting them means working out the size of each: a
   linear-attention layer keeps a fixed state, and a compressed cache keeps a latent per token instead of a key and a value. Each
   needs a check against the cache that `transformers` really builds for a real model.
+* **Sliding-window caches checked on more models.** The size of a sliding-window cache was checked against the cache that
+  `transformers` builds on one model, Gemma 3 1B (22 sliding layers and 4 full ones, one sequence, prompts of 100 to 3000
+  tokens). Not checked on a real model: a model whose every layer slides (Mistral), `chunked_attention` layers (Llama 4), layers
+  that share another layer's cache (`dummy`), and more than one sequence in a call (`max_batch` above 1, beams). The size is
+  given for the cache only; the activations of the prefill come on top of it.
 * **A static cache** (`cache_implementation="static"` with `max_cache_len`, or a `StaticCache` that the wrapper builds and passes
   to `generate()`), which would allocate the room instead of only keeping it free and so make the `max_context` limit hold. It is
   worth doing if a benchmark shows a gain, or if a cache made some other way runs out of VRAM.
