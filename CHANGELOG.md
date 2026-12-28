@@ -3,6 +3,22 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.15] - 2026-12-27
+### Fixed
+- A repo id with `local_files_only=True` loads a cached snapshot that lacks the files the wrappers never fetch (`README.md`, `.gitattributes`). With `huggingface_hub` 2.5.0 an online `snapshot_download` caches the file list of the whole repo (`trees/<commit>.json`) even when `allow_patterns` limits the fetch, and offline it raises `IncompleteSnapshotError` when a file of that list is missing from the snapshot; `resolve_folder()` passed no patterns offline, so the two files that are never fetched made every snapshot incomplete (the error came out as an `OSError`, "could not get ... from the Hugging Face Hub"). Offline, `resolve_folder()` now passes `select()` of the cached file list as the files to expect, the choice the fetch made. Both wrappers use it (`TrashPandaModel`, `TrashPandaDiffusionPipeline`, `trash-panda chat`)
+
+### Added
+- `_HubClient.cached_files()` in `trash_panda.common.hub`: the file names of a repo from the list that an earlier fetch left in the cache, `None` when there is no list or `huggingface_hub` has no `get_cached_repo_tree`. With no list the snapshot is taken as it is, as before, and a client without the method keeps the old behaviour
+- Tests: three in `tests/transformers/test_source.py` (offline asks only for the selected files, no list in the cache, the real client reads a list left in the cache)
+
+### Changed
+- A `variant=` that differs from the weights in the cached snapshot now raises `IncompleteSnapshotError` offline (the snapshot lacks the files that variant picks). Docs: the diffusers guide and reference, milestone 10 (the fourth point is done)
+
+### Notes
+- Single runs, not benchmarks. A cache made by hand (the folder layout of `huggingface_hub`, a stand-in model, no network; `hub_offline_snapshot_check.py`, `results/hub-offline-snapshot/` and `-fixed/`, `huggingface_hub` 2.5.0): with the file list cached and `README.md` and `.gitattributes` missing, `resolve_model_source()` failed before and loads now; with no list cached and with a complete snapshot it loaded both before and after
+- Not run: a cache from a real online fetch, a `huggingface_hub` older than 2.5.0, the diffusers path with its own test (it shares the code), a real model
+- Tests: 1568 passed and 19 skipped on the CPU (with `PYTHONPATH=src`)
+
 ## [0.4.14] - 2026-12-25
 ### Added
 - A file whose layers the model's library fuses is read through the library's own converters, as the weights load. `transformers` 5 keeps the experts of a mixture-of-experts layer as two 3-D tensors (`experts.gate_up_proj`, `experts.down_proj`) while the files on the Hub hold one tensor per expert and projection; such a file was refused with `NameMismatch`. `ConvertedCheckpoint` (`trash_panda.common.converted`) is a `Checkpoint` that hides the keys of the sources and lists each converted weight under the name of the model, with the shape and dtype that the library's converter gives on meta tensors (nothing is read to pair the names or to plan). A converted tensor is made when it is read: its sources are read in the natural order of their keys, the converter runs, and the sources are dropped, so the peak is one converted weight. `library_converter()` in `trash_panda.common.from_transformers` builds it from `get_model_conversion_mapping(model)`; `TrashPandaModel` uses it, and so does `trash-panda chat`

@@ -32,6 +32,18 @@ class _HubClient:
 
         return list(HfApi(token=token).list_repo_files(repo_id, revision=revision))
 
+    def cached_files(self, repo_id: str, revision: Optional[str], cache_dir: Union[None, str, Path]) -> Optional[List[str]]:
+        """The names of the files of a repo as the cache has them from an earlier fetch, or None when the cache has no list
+        (a cache of an older huggingface_hub, or a repo that was never fetched)."""
+        try:
+            from huggingface_hub import get_cached_repo_tree
+        except ImportError:
+            return None
+        try:
+            return [entry.path for entry in get_cached_repo_tree(repo_id, revision=revision, cache_dir=cache_dir)]
+        except Exception:        # noqa: BLE001 - no cached list is not an error: the snapshot is looked at as it is
+            return None
+
     def download(self, repo_id: str, files: Optional[Sequence[str]], revision: Optional[str], token: Optional[str],
                  cache_dir: Union[None, str, Path], local_files_only: bool) -> str:
         from huggingface_hub import snapshot_download
@@ -62,7 +74,9 @@ def resolve_folder(source: Union[str, Path], select: Callable[[Sequence[str], Op
     variant        passed to `select`, which picks which weights are fetched
     revision, token, cache_dir   as for the Hub: a branch or commit, a login token (default: the one that is logged in
                    or in HF_TOKEN) for gated models, and where the cache is (default: the Hub's)
-    local_files_only   do not go online: the snapshot that is in the cache already, whole
+    local_files_only   do not go online: the snapshot that is in the cache already. It has to hold the files that `select`
+                   picks from the repo's file list in the cache (the list of an earlier fetch); without that list, whatever
+                   the snapshot holds
     client         what talks to the Hub, for tests; `make_client` makes one when it is needed and none is given (default:
                    one that uses huggingface_hub)"""
     path = Path(source)
@@ -77,7 +91,11 @@ def resolve_folder(source: Union[str, Path], select: Callable[[Sequence[str], Op
     client = client or (make_client or _default_client)()
     try:
         if local_files_only:
-            files = None
+            # The cache remembers the file list of the whole repo, and a snapshot is complete when it holds the files asked
+            # for: only the files that `select` picks are asked for, as when they were fetched (README.md and the like were
+            # never fetched). With no list in the cache, the snapshot is taken as it is.
+            cached = getattr(client, "cached_files", lambda *args: None)(repo_id, revision, cache_dir)
+            files = None if cached is None else select(cached, variant)
         else:
             files = select(client.list_files(repo_id, revision, token), variant)
             print(f"trash-panda: fetching {len(files)} files of {repo_id} (the ones in the cache are not fetched again)")

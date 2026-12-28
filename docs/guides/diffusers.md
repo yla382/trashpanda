@@ -39,7 +39,9 @@ pipe = TrashPandaDiffusionPipeline.from_pretrained(StableDiffusionXLPipeline, "/
 
 A folder that exists is used as a folder. `hub=True` forces a repo id and `hub=False` forces a folder. For the Hub,
 `revision`, `token` (for gated models; the default is the login or `HF_TOKEN`), `cache_dir` and `local_files_only`
-(use what is in the cache already) work as in `diffusers`.
+(use what is in the cache already) work as in `diffusers`. With `local_files_only` the snapshot has to hold the files that
+a fetch would pick, so one that lacks `README.md` or `.gitattributes` loads; a file the fetch would pick that is missing
+raises an error.
 
 ## What is staged
 

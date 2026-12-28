@@ -28,7 +28,7 @@ built from their configs with no weights in memory, and the other components loa
 | `revision` | `None` | for the Hub: a branch, tag or commit |
 | `token` | `None` | for the Hub: a login token for gated models (default: the login, or `HF_TOKEN`) |
 | `cache_dir` | `None` | for the Hub: the cache folder (default: the Hub's own) |
-| `local_files_only` | `False` | for the Hub: use only what is in the cache already |
+| `local_files_only` | `False` | for the Hub: use only what is in the cache already: the files that a fetch would pick (`README.md` and the like are not needed) |
 | `**kwargs` | | the other arguments of the pipeline's own `from_pretrained()` (`torch_dtype`, `scheduler`, ...). `low_cpu_mem_usage` is `False` unless given |
 
 ```python

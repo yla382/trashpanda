@@ -76,6 +76,44 @@ def test_local_files_only_takes_the_whole_snapshot_that_is_in_the_cache(tmp_path
     assert client.downloaded is None
 
 
+class CachedClient(Client):
+    def __init__(self, files, folder, cached):
+        super().__init__(files, folder)
+        self.cached = cached
+
+    def cached_files(self, repo_id, revision, cache_dir):
+        return self.cached
+
+
+def test_local_files_only_asks_for_the_files_that_are_fetched_not_the_whole_list_of_the_repo(tmp_path):
+    cached = ["config.json", "model.safetensors", "pytorch_model.bin", "README.md", ".gitattributes"]
+    client = CachedClient([], tmp_path, cached)
+    resolve_model_source("owner/name", client=client, local_files_only=True)
+    assert client.downloaded == ["config.json", "model.safetensors"]
+
+
+def test_local_files_only_without_a_list_in_the_cache_takes_the_snapshot_as_it_is(tmp_path):
+    client = CachedClient([], tmp_path, None)
+    resolve_model_source("owner/name", client=client, local_files_only=True)
+    assert client.downloaded is None
+
+
+def test_the_hub_client_reads_the_file_list_that_a_fetch_left_in_the_cache(tmp_path):
+    pytest.importorskip("huggingface_hub", minversion="2.5.0")
+    import json
+    from trash_panda.common.hub import _HubClient
+
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    root = tmp_path / "models--owner--name"
+    (root / "refs").mkdir(parents=True)
+    (root / "refs" / "main").write_text(commit)
+    (root / "trees").mkdir()
+    files = {name: {"size": 1, "blob_id": "a" * 40} for name in ("config.json", "README.md")}
+    (root / "trees" / f"{commit}.json").write_text(json.dumps({"format_version": 1, "files": files}))
+    assert sorted(_HubClient().cached_files("owner/name", None, tmp_path)) == ["README.md", "config.json"]
+    assert _HubClient().cached_files("owner/other", None, tmp_path) is None
+
+
 def test_a_failure_of_the_hub_is_an_oserror_that_says_how_to_use_a_folder(tmp_path):
     with pytest.raises(OSError, match="hub=False"):
         resolve_model_source("owner/name", client=Client([], tmp_path, fail=RuntimeError("offline")))
