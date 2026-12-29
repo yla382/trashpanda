@@ -43,6 +43,16 @@ order used for "next", not the order of the `co.stage()` calls.
   that is free and, if the running model calls `handle.final_pass()`, into the memory the final pass frees; `False`
   loads them when the step starts. With both `False` nothing is prepared and the next step loads like `stage()` does.
   The queue of `handle.subscribe()` belongs to the loader then, so do not read it in a stage that prepares a next step.
+* **Models that take turns.** A ControlNet and the UNet it feeds run once each at every step. `co.stage_group(names)` opens the
+  members together: each member's `stage()` is entered in turn with the shared pool and left in reverse order, so a member is
+  planned for the VRAM that the ones before it left (`plan()` reads the free VRAM when it is called). Each member is planned with
+  the largest headroom of the group, since their activations are never needed at the same time. The cost of one more switch
+  is not the bytes: in a measured run at the size of Stable Diffusion 1.5, a switch took about 0.1 s whatever the plan, almost
+  all of it in `release()` (`gc.collect()` and emptying the caches), so a group that loads once per call replaces 21 switches by
+  one. Nothing is prepared for a next step while a group is open, and the peak GPU memory of a member is not remembered
+  (`stage(remember=False)`), because it would include the others. Planning the members one after the other gives the same
+  speed as one joint plan when each member runs once per step: a byte of VRAM saves the same bytes of streaming whichever model
+  holds it.
 * **A different step than the prepared one** gives the prepared model up (its reads finish first) and loads the asked
   one as `stage()` does. Leaving `with co:` gives up a prepared model nobody asked for.
 

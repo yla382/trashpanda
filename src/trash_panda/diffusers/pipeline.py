@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import json
 import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -117,10 +118,35 @@ def _declared_order(pipeline_class: type) -> List[str]:
     return [name.strip() for name in seq.split("->")] if seq else []
 
 
+DENOISERS = ("unet", "transformer")                        # the components that a ControlNet is grouped with
+
+
+def _extra_class(name: str, folder: Path) -> type:
+    """The diffusers model class that `config.json` of a staged model's folder names (`_class_name`)."""
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise FileNotFoundError(f"staged {name!r}: no config.json in {folder}: it is not a diffusers model folder") from None
+    cls = named_class("diffusers", config.get("_class_name"), what=f"staged {name!r}", where=f"{folder / 'config.json'}")
+    if not _is_model(cls):
+        raise ValueError(f"staged {name!r}: {cls.__name__} is not a model")
+    return cls
+
+
+def default_groups(components: Mapping[str, Any]) -> List[List[str]]:
+    """The groups of components that run together by default: a ControlNet (`controlnet`, `controlnet_1`, ...) and the
+    denoiser (`unet`, else `transformer`) that it feeds, which alternate at every step. The denoiser comes first, so it is
+    planned first. No group when either is not staged."""
+    denoiser = [name for name in DENOISERS if name in components][:1]
+    controls = [name for name in components if name == "controlnet" or name.startswith("controlnet_")]
+    return [denoiser + controls] if denoiser and controls else []
+
+
 def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload: Optional[Sequence[str]] = None,
                       order: Optional[Sequence[str]] = None, plans: Optional[Mapping[str, Mapping[str, Any]]] = None,
                       variant: Optional[str] = None, compute_dtype: Any = "bf16",
-                      device: Union[None, str, torch.device] = None) -> Dict[str, Component]:
+                      device: Union[None, str, torch.device] = None,
+                      extra: Optional[Mapping[str, Union[str, Path]]] = None) -> Dict[str, Component]:
     """The components of the pipeline in `folder` that run in stages, in the order they run: {name: Component}.
 
     A component that is a model (its class is an nn.Module, as the folder's `model_index.json` says) is a placeholder
@@ -128,16 +154,27 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
     that have safetensors weights; a model without them is left to the normal loading, with a warning. With `offload`,
     those names, and a name that cannot be staged is an error. `order` replaces `model_cpu_offload_seq`. `plans` maps a
     name to the arguments of stage() for it (`resident_blocks`, `max_vram`, ...); `compute_dtype` is the default of them
-    all. The `dtype` and `device` of each placeholder are the dtype it is expanded to and `device`."""
+    all. The `dtype` and `device` of each placeholder are the dtype it is expanded to and `device`.
+
+    `extra` maps a name to the folder of a diffusers model that is not in the pipeline's `model_index.json` and is given to the
+    pipeline as an argument of that name (a ControlNet): it is staged as well, built from the `config.json` of its folder,
+    and runs just before the denoiser in the order. Its name is not in `offload`, `order` or the folder's index."""
     folder = Path(folder)
     if not folder.is_dir():
         raise ValueError(f"{folder} is not a folder: only local pipeline folders are read for now")
     index = read_model_index(folder)
+    extra_folders = {name: Path(source) for name, source in (extra or {}).items()}
+    for name, source in extra_folders.items():
+        if name in index:
+            raise ValueError(f"staged names {name!r}, which is a component of {folder}: name it in offload= instead")
+        if not source.is_dir():
+            raise ValueError(f"staged {name!r}: {source} is not a folder: only local folders are read for now")
     plans = {name: dict(options) for name, options in (plans or {}).items()}
     for what, names in (("order", order or ()), ("offload", offload or ()), ("plans", plans)):
-        unknown = [n for n in names if n not in index]
+        unknown = [n for n in names if n not in index and n not in extra_folders]
         if unknown:
-            raise ValueError(f"{what} names {unknown}, which are not components of {folder}: they are {list(index)}")
+            raise ValueError(f"{what} names {unknown}, which are not components of {folder}: they are "
+                             f"{list(index) + list(extra_folders)}")
     models = {}
     models_library = {}                                    # the library of each model: "diffusers", "transformers"
     for name, (library, class_name) in index.items():
@@ -145,6 +182,8 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
         if _is_model(cls):
             models[name] = cls
             models_library[name] = library
+    for name, source in extra_folders.items():
+        models[name], models_library[name] = _extra_class(name, source), "diffusers"
     seq = list(order) if order is not None else _declared_order(pipeline_class)
     if offload is not None:
         wanted = list(offload)
@@ -156,14 +195,18 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
         if not seq:
             raise ValueError(f"{pipeline_class.__name__} does not say in which order its components run "
                              "(model_cpu_offload_seq): pass order=[...]")
-        wanted = [n for n in seq if n in models]
-    run_order = [n for n in seq if n in wanted] + [n for n in wanted if n not in seq]
+        wanted = [n for n in seq if n in models and n not in extra_folders]
+    wanted += [n for n in extra_folders if n not in wanted]
+    run_order = [n for n in seq if n in wanted] + [n for n in wanted if n not in seq and n not in extra_folders]
+    loose = [n for n in extra_folders if n not in run_order]                       # a staged model that `order` does not name
+    first = next((i for i, n in enumerate(run_order) if n in DENOISERS), len(run_order))          # runs before the denoiser
+    run_order[first:first] = loose
     device = torch.device(device) if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     components: Dict[str, Component] = {}
     for name in run_order:
         try:
-            path = _weights(folder / name, variant)
+            path = _weights(extra_folders.get(name, folder / name), variant)
         except FileNotFoundError as err:
             if offload is not None:
                 raise
@@ -173,10 +216,10 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
         options.setdefault("compute_dtype", compute_dtype)
         dtype = parse_dtype(options["compute_dtype"]) or torch.bfloat16
         if models_library[name] == "transformers":       # the wrapper for transformers models: everything but the loading
-            prepared = TrashPandaModel.prepare(models[name], folder / name, weights=path, compute_dtype=dtype, device=device,
+            prepared = TrashPandaModel.prepare(models[name], extra_folders.get(name, folder / name), weights=path, compute_dtype=dtype, device=device,
                                                always_pair=False, standalone=False)
         else:
-            prepared = prepare_model(_placeholder(models[name], folder / name, dtype), path, device=device, dtype=dtype,
+            prepared = prepare_model(_placeholder(models[name], extra_folders.get(name, folder / name), dtype), path, device=device, dtype=dtype,
                                      renamer=_diffusers_renamer if models_library[name] == "diffusers" else None,
                                      always_pair=False)
         components[name] = Component(prepared.model, prepared.path, key_map=prepared.key_map, options=options,
@@ -255,7 +298,8 @@ class TrashPandaDiffusionPipeline:
     def from_pretrained(cls, pipeline_class: Optional[type] = None, source: Union[None, str, Path] = None, *,
                         offload: Optional[Sequence[str]] = None,
                         order: Optional[Sequence[str]] = None, plans: Optional[Mapping[str, Mapping[str, Any]]] = None,
-                        preload: Optional[Mapping[str, bool]] = None, variant: Optional[str] = None,
+                        preload: Optional[Mapping[str, bool]] = None, staged: Optional[Mapping[str, Union[str, Path]]] = None,
+                        groups: Optional[Sequence[Sequence[str]]] = None, variant: Optional[str] = None,
                         compute_dtype: Any = "bf16", device: Union[None, str, torch.device] = None,
                         hub: Optional[bool] = None, revision: Optional[str] = None, token: Optional[str] = None,
                         cache_dir: Union[None, str, Path] = None, local_files_only: bool = False, **kwargs):
@@ -278,6 +322,13 @@ class TrashPandaDiffusionPipeline:
                   default. `ram` reads its RAM tier into memory early (slow on a SATA drive, see the measurements),
                   `vram` loads its GPU blocks early into VRAM that is free (off by default: that VRAM is the running
                   component's working memory, and on a small card the running one then runs out of it)
+        staged    {name: folder} of diffusers models that the pipeline takes as an argument and that are not in its
+                  `model_index.json`, such as `{"controlnet": "controlnet-canny/"}` (a local folder with `config.json` and
+                  the weights). Each is staged as well and given to the pipeline as `name=`; it runs before the denoiser
+        groups    sets of staged components that are loaded together, and given back together, because they take turns at
+                  every step: `[["unet", "controlnet"]]`. Each one is planned for the VRAM that the ones before it left.
+                  Default: a ControlNet (`controlnet`, `controlnet_1`, ...) and the denoiser (`unet`, else `transformer`).
+                  Pass `[]` for none: each component then loads and is given back in turn, which costs a load at every step
         variant   "fp16" and so on, for the staged components and for the others
         compute_dtype, device   the dtype the staged components are expanded to, and where they run (default: CUDA if
                   there is one)
@@ -295,8 +346,13 @@ class TrashPandaDiffusionPipeline:
         if pipeline_class is None:
             pipeline_class = named_class("diffusers", read_pipeline_class_name(folder), what="TrashPandaDiffusionPipeline",
                                          where="model_index.json")
+        accepted = inspect.signature(pipeline_class.__init__).parameters
+        if not any(p.kind == p.VAR_KEYWORD for p in accepted.values()):
+            unknown = [name for name in (staged or {}) if name not in accepted]
+            if unknown:
+                raise ValueError(f"staged names {unknown}, which {pipeline_class.__name__} does not take as arguments")
         components = staged_components(pipeline_class, folder, offload=offload, order=order, plans=plans, variant=variant,
-                                       compute_dtype=compute_dtype, device=device)
+                                       compute_dtype=compute_dtype, device=device, extra=staged)
         given = [name for name in components if name in kwargs]
         if given:
             raise ValueError(f"{given} are given as arguments and are staged as well: leave them out of one of them")
@@ -306,7 +362,8 @@ class TrashPandaDiffusionPipeline:
         pipe = _staged_class(pipeline_class).from_pretrained(
             str(folder), **{name: component.module for name, component in components.items()}, **kwargs)
         pipe._trash_panda_stages = Stages(components, ram_preload=preload.get("ram", False),
-                                          vram_preload=preload.get("vram", False), device=device)
+                                          vram_preload=preload.get("vram", False), device=device,
+                                          groups=default_groups(components) if groups is None else groups)
         return pipe
 
 

@@ -56,6 +56,29 @@ print(pipe.stages.plans["unet"])        # where each block of the UNet lives
 pipe.release()                          # give everything back now
 ```
 
+## A ControlNet
+
+A ControlNet runs at every step, just before the UNet, and feeds its output into it. Staging the two one after the other would
+load and give back both at every step, so they are a group: the first call of either loads both, each planned for the VRAM
+the other left, and both are given back together. Pass the ControlNet as a folder in `staged=`; it is not given as
+`controlnet=`:
+
+```python
+from diffusers import StableDiffusionControlNetPipeline
+from trash_panda.diffusers import TrashPandaDiffusionPipeline
+
+pipe = TrashPandaDiffusionPipeline.from_pretrained(
+    StableDiffusionControlNetPipeline, "/models/stable-diffusion-v1-5", variant="fp16",
+    staged={"controlnet": "/models/sd-controlnet-canny"},            # a folder with config.json and the weights
+)
+image = pipe("a raccoon", image=canny_edges).images[0]
+```
+
+The ControlNet is built from the `_class_name` in its `config.json`, so `pipe.to("cuda")` is not needed. A ControlNet is
+grouped with the denoiser by default; `groups=` says otherwise, and `plans={"controlnet": {...}}` sets its plan like any other
+component's. `staged=` takes a local folder: a repo id is not fetched. A pipeline folder that has the ControlNet in its
+`model_index.json` stages it when `offload=` names it.
+
 ## Options
 
 | Argument | Default | What it is for |
@@ -65,6 +88,7 @@ pipe.release()                          # give everything back now
 | `plans` | `None` | Arguments of [`stage()`](../reference/stages.md#trash_panda.offload.stage.stage) per component, for example `{"unet": {"max_vram": "3GB"}}` or `{"transformer": {"resident_blocks": 12}}` |
 | `preload` | `{"ram": False, "vram": False}` | What is prepared for the next component while one runs. `vram` loads its GPU blocks into VRAM that is free while the current one runs; it is off by default because that VRAM is the running component's working memory |
 | `offload`, `order` | from `model_cpu_offload_seq` | Which components are staged, and in what order. `order` is needed for a pipeline that has no `model_cpu_offload_seq` |
+| `staged`, `groups` | `None` | A model the pipeline takes as an argument and that is not in `model_index.json` (a ControlNet), and the components that are loaded together. See [a ControlNet](#a-controlnet) |
 
 Every argument, the errors and the methods of the staged pipeline are in the
 [reference](../reference/diffusers.md).

@@ -21,6 +21,8 @@ built from their configs with no weights in memory, and the other components loa
 | `order` | `None` | the names in the order they run. `None` uses `model_cpu_offload_seq`. Needed when the pipeline class has none |
 | `plans` | `None` | `{component: arguments of stage()}`, for example `{"unet": {"max_vram": "3GB"}}`. See [`stage()`](stages.md#trash_panda.offload.stage.stage) and [`plan()`](planning.md#trash_panda.offload.planner.plan) |
 | `preload` | `None` | `{"ram": bool, "vram": bool}`, what is prepared for the next component while one runs. `None` is `{"ram": False, "vram": False}`. `ram` reads the next component's RAM tier into memory early; `vram` loads its GPU blocks early into VRAM that is free. Any other key is an error |
+| `staged` | `None` | `{name: folder}` of diffusers models that the pipeline takes as an argument and that are not in its `model_index.json`, for example `{"controlnet": "controlnet-canny/"}`. A local folder with the model's `config.json` (its `_class_name` names the class in `diffusers`) and safetensors weights. Each is staged, given to the pipeline as `name=`, and runs just before the denoiser unless `order` names it. The name must be an argument of the pipeline class and must not be in `model_index.json` |
+| `groups` | `None` | the sets of staged components that are loaded together, such as `[["unet", "controlnet"]]`: models that take turns at every step. The first call of any member loads all, each planned for the VRAM the ones before it left, and all are given back together. `None` groups a ControlNet (`controlnet`, `controlnet_1`, ...) with the denoiser (`unet`, else `transformer`) when both are staged; `[]` gives no group, and each component then loads in turn |
 | `variant` | `None` | `"fp16"` and so on, for the staged components and for the others |
 | `compute_dtype` | `"bf16"` | the dtype the staged components are expanded to and run in. A `compute_dtype` in `plans` overrides it for that component |
 | `device` | `None` | where the staged components run. `None` is CUDA if there is one, else the CPU |
@@ -57,13 +59,14 @@ The returned pipeline has these in addition to its own:
 | Name | What it does |
 |---|---|
 | `pipe(...)` | runs the pipeline's call inside the stages. Each staged component loads when it is first called and is given back when the next one starts; all are given back when the call ends. A component called through `generate()` is loaded for that call, with room kept for its KV cache (the prompt plus `max_new_tokens`), and given back when the call returns. A diffusion model pipeline that calls `generate()` for an optional feature that `diffusers` turns on by default (`longcat_image`: `enable_prompt_rewrite`, `ernie_image`: `use_pe`) is called with that argument `False`, with a warning, unless the call gives it. The others run with it off already: see [what to know](../guides/diffusers.md#what-to-know) |
-| `pipe.stages` | the stages of the pipeline. `pipe.stages.components` maps each staged name to its component, in run order; `pipe.stages.plans` maps a name to its plan from the latest time it ran; `pipe.stages.active` is the name of the component that is loaded, or `None` |
+| `pipe.stages` | the stages of the pipeline. `pipe.stages.components` maps each staged name to its component, in run order; `pipe.stages.plans` maps a name to its plan from the latest time it ran; `pipe.stages.active` is the name of the component that was called last and is loaded, or `None`; `pipe.stages.loaded` is the names of all that are loaded (one, the members of a group, or none) |
 | `pipe.release()` | gives back the component that is loaded. A call of the pipeline does this when it ends; use it after calling a component or a method such as `encode_prompt()` outside a call |
 | `pipe.to(...)` | moves the components that are not staged and leaves the staged ones where trash-panda puts them. It warns |
 | `pipe.enable_model_cpu_offload()`, `pipe.enable_sequential_cpu_offload()` | raise a `RuntimeError`: the staging replaces them |
 
 The `dtype` and `device` of a staged model answer the compute dtype and `device` while it runs. A staged component that is
-called while another one is running (a ControlNet inside a transformer) raises a `RuntimeError`.
+called while another one is running (a ControlNet inside a transformer) raises a `RuntimeError`, unless both are in one group:
+they are loaded together then, and may call each other.
 
 ## Errors and warnings
 
@@ -71,7 +74,7 @@ called while another one is running (a ControlNet inside a transformer) raises a
 |---|---|
 | `NameMismatch` (`trash_panda.common.names`, a `ValueError`) | the names of a staged component's file do not fit its model: a weight has no tensor, a tensor has another shape than its weight, or a tensor would have to be fused or split. The message lists each problem, and nothing is loaded |
 | `NotImplementedError` | a `transformers` component has a `quantization_config`, or its file has weights in a format that is not read yet (see [transformers models](transformers.md#errors-and-warnings)); or a staged component is called through `generate()` and its KV cache cannot be sized (linear attention, compressed keys, layers with different shapes). The message names the component and the layout, and nothing is loaded |
-| `ValueError` | `offload`, `order` or `plans` names something that is not a component of the pipeline; `offload` names a component that cannot be built from a config; there is no `model_cpu_offload_seq` and no `order`; no component can be staged; `preload` has an unknown key; a staged component is also passed in `**kwargs`; `source` is neither a folder nor a repo id, or `hub=False` was given for something that is not a folder |
+| `ValueError` | `offload`, `order` or `plans` names something that is not a component of the pipeline or of `staged`; `staged` names a component of the folder, an argument the pipeline class does not take, or something that is not a folder with a `config.json`; `groups` names a component that is not staged, names one twice, or puts one in two groups; `offload` names a component that cannot be built from a config; there is no `model_cpu_offload_seq` and no `order`; no component can be staged; `preload` has an unknown key; a staged component is also passed in `**kwargs`; `source` is neither a folder nor a repo id, or `hub=False` was given for something that is not a folder |
 | `FileNotFoundError` | a staged component has no safetensors weights, or none of the `variant` that was asked for (the message lists what is there); there is no `model_index.json` |
 | `OSError` | the Hub could not be reached or has no such repo. The message says to pass `hub=False` if `source` is a folder |
 | `ImportError` | `source` is a repo id and `huggingface_hub` is not installed |

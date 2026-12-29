@@ -4,8 +4,8 @@ background while the one before it runs."""
 from __future__ import annotations
 
 import gc
-from contextlib import contextmanager
-from typing import Optional, Tuple, Union
+from contextlib import ExitStack, contextmanager
+from typing import Dict, Mapping, Optional, Sequence, Tuple, Union
 
 from . import config
 from . import trace as _trace
@@ -71,7 +71,8 @@ class Coordinator:
       back.
 
     A stage cannot be started inside another stage of the same Coordinator: a model is released before the next one is
-    entered. `co.stage()` outside `with co:` raises a RuntimeError."""
+    entered. Models that call each other or alternate (a ControlNet and the UNet it feeds, which run once each at every
+    step) are opened together with `co.stage_group()`. `co.stage()` outside `with co:` raises a RuntimeError."""
 
     def __init__(self, *steps: Step) -> None:
         if not steps:
@@ -171,6 +172,55 @@ class Coordinator:
                         following.build, following.path, running=p, pool=self.pool, ram_preload=ram_preload,
                         after=handle.subscribe() if vram_preload else None, **following.options))
                 yield model, p, handle
+        finally:
+            self._busy = False
+            self._trim_pool()
+
+    @contextmanager
+    def stage_group(self, names: Sequence[str], *, reserve_vram: Optional[Mapping[str, Union[None, int, str]]] = None):
+        """Run the steps `names` together: the block gets `{name: (model, plan, handle)}`, every model is loaded when it
+        starts and all are released, the last one first, when it ends. For models that take turns or call each other, where
+        a stage for each in turn would load and release them again at every turn.
+
+        The models are loaded in the order of `names`, and each one is planned for the VRAM that the ones before it left
+        (plan() looks at the free VRAM when it is called), so the first has the first choice of resident blocks. The
+        headroom that plan() keeps free for activations is the largest of the group's for every member: the members do not
+        run at the same time, so one headroom serves them all. A member with `activation_vram` of its own keeps it.
+        `reserve_vram` maps a name to VRAM to keep free for it, for this run only, as in stage(). The peak GPU memory of a
+        member is not measured or remembered (see stage()), and nothing is preloaded: a model that was preloaded for another
+        step is given up. When a member fails to load, the ones that were loaded are released.
+        A group cannot be started inside a stage or another group of this Coordinator."""
+        if self.pool is None:
+            raise RuntimeError("use the Coordinator in a `with` block: `with co: ... co.stage_group(names)`")
+        if self._busy:
+            raise RuntimeError("a stage of this Coordinator is running; leave its block before starting another")
+        names = list(names)
+        if not names:
+            raise ValueError("stage_group() needs at least one name")
+        if len(set(names)) != len(names):
+            raise ValueError(f"the names of a group must be different, got {names}")
+        steps = [self._step(name) for name in names]
+        extra = {name: parse_bytes(value) or 0 for name, value in (reserve_vram or {}).items()}
+        unknown = [name for name in extra if name not in names]
+        if unknown:
+            raise KeyError(f"reserve_vram names {unknown}, which are not in the group {names}")
+        default = parse_bytes(config.current().headroom_vram) or 0
+        headroom = max((parse_bytes(s.options.get("headroom_vram")) or 0) if s.options.get("headroom_vram") is not None
+                       else default for s in steps)
+        self._give_up_pending()
+        self._busy = True
+        try:
+            with ExitStack() as opened:
+                members: Dict[str, tuple] = {}
+                for step in steps:
+                    options = dict(step.options)
+                    if options.get("activation_vram") is None:
+                        options["headroom_vram"] = headroom
+                    if extra.get(step.name):
+                        options["reserve_vram"] = (parse_bytes(options.get("reserve_vram")) or 0) + extra[step.name]
+                    members[step.name] = opened.enter_context(
+                        open_stage(step.build, step.path, pool=self.pool, remember=False, **options))
+                yield members
         finally:
             self._busy = False
             self._trim_pool()

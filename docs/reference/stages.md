@@ -21,6 +21,7 @@ cannot be used after the block.
 | `order_file_destination` | `None` | the folder of the order file (default: next to the checkpoint) |
 | `overlap` | `False` | load the resident blocks on a worker thread while the model already runs |
 | `pool` | `None` | a pinned pool that outlives the block (a `Coordinator` passes one) |
+| `remember` | `True` | `False` neither measures nor remembers the peak GPU memory of the block: for a stage that is open while another loads and runs in it (a group of a `Coordinator`) |
 | `**plan_kwargs` | | passed to [`plan()`](planning.md#trash_panda.offload.planner.plan), for example `resident_blocks=12` |
 
 ```python
@@ -116,6 +117,33 @@ with co:
         cond = encode(text, ...)
     with co.stage("unet") as (unet, p, handle):
         latents = denoise(unet, cond, ...)
+```
+
+::: trash_panda.offload.coordinator.Coordinator.stage_group
+    options:
+      show_docstring_description: false
+      heading_level: 3
+
+Runs several steps together and yields `{name: (model, plan, handle)}`: every model is loaded when the block starts, and all
+are released, the last one first, when it ends. It is for models that take turns or call each other (a ControlNet and the
+UNet it feeds), where a stage for each in turn would load and release them again at every turn. Must be inside `with co:`,
+and cannot be started inside a stage or another group.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `names` | | the steps of the group, in the order they are loaded. Each is planned for the VRAM that the ones before it left, so the first has the first choice of resident blocks |
+| `reserve_vram` | `None` | `{name: VRAM}` kept free for that member, for this run only, on top of its own `reserve_vram` |
+
+The headroom that `plan()` keeps free for activations is the largest of the group's for every member, because the members do not
+run at the same time; a member with an `activation_vram` of its own keeps it. The peak GPU memory of a member is not
+measured or remembered, and nothing is prepared for a next step. When a member fails to load, the ones that were loaded are
+released.
+
+```python
+with co:
+    with co.stage_group(["unet", "controlnet"]) as members:
+        (unet, unet_plan, _), (controlnet, controlnet_plan, _) = members["unet"], members["controlnet"]
+        latents = denoise(unet, controlnet, ...)
 ```
 
 Guide: [running a pipeline](../guides/running-a-pipeline.md).

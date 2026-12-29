@@ -20,7 +20,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -71,13 +71,33 @@ class Stages:
     where the components run (default: CUDA if there is one). A call to a component made outside a `with` block opens the
     stages as well, and they stay open until close().
 
-    Only one component runs at a time. A component called while another is running (a ControlNet inside a transformer)
-    raises a RuntimeError, because loading it would give back the model that is running."""
+    `groups` lists sets of components that are loaded together: `[["controlnet", "unet"]]`. The first call of any member
+    loads all of them (see Coordinator.stage_group(): each is planned for the VRAM the ones before it left, in the order
+    of the group), and they are given back together, when a component outside the group is called or the stages close.
+    Members that alternate (a ControlNet and the UNet, once each at every step) then cost no load per turn, and a member
+    may call another one while it runs (the nets inside a `MultiControlNetModel`).
+
+    Outside a group only one component is loaded and runs at a time. A component called while another is running (a
+    ControlNet inside a transformer, not in a group) raises a RuntimeError, because loading it would give back the model
+    that is running."""
 
     def __init__(self, components: Mapping[str, Component], *, ram_preload: bool = True, vram_preload: bool = True,
-                 device: Union[None, str, torch.device] = None) -> None:
+                 device: Union[None, str, torch.device] = None, groups: Optional[Sequence[Sequence[str]]] = None) -> None:
         if not components:
             raise ValueError("Stages needs at least one component")
+        self._group_of: Dict[str, Tuple[str, ...]] = {}
+        for group in groups or ():
+            members = tuple(group)
+            unknown = [n for n in members if n not in components]
+            if unknown:
+                raise ValueError(f"groups names {unknown}, which are not components; they are {list(components)}")
+            if len(set(members)) != len(members):
+                raise ValueError(f"the names of a group must be different, got {list(members)}")
+            taken = [n for n in members if n in self._group_of]
+            if taken:
+                raise ValueError(f"{taken} are in two groups")
+            if len(members) > 1:
+                self._group_of.update({n: members for n in members})
         self.components: Dict[str, Component] = dict(components)
         for name, component in self.components.items():
             if isinstance(component.module.__dict__.get("_hf_hook"), _Placed):
@@ -104,9 +124,10 @@ class Stages:
         self.coordinator = Coordinator(*steps)
         self._opened = False
         self._stage = None                                 # the stage that is open: the context manager of co.stage()
-        self._active: Optional[str] = None                 # the component that is loaded
-        self._reserved = 0                                 # the VRAM its plan keeps free for a KV cache, from a generate() call
-        self._running: Optional[str] = None                # the component whose method is running
+        self._active: Optional[str] = None                 # the component that was called last and is loaded
+        self._loaded: Tuple[str, ...] = ()                 # the components that are loaded: one, or a group
+        self._reserved: Dict[str, int] = {}                # the VRAM each one's plan keeps free for a KV cache, from a generate() call
+        self._running: Optional[str] = None                # the component whose method started the call that is running
         self._depth = 0
         for name, component in self.components.items():
             self._wrap(name, component)
@@ -180,12 +201,19 @@ class Stages:
         """The name of the component that is loaded, or None."""
         return self._active
 
+    @property
+    def loaded(self) -> Tuple[str, ...]:
+        """The names of the components that are loaded: one, the members of a group, or none."""
+        return self._loaded
+
     def _begin(self, name: str, reserve: int = 0) -> None:
-        if self._running is not None and self._running != name:
+        if self._running is not None and self._running != name and not (name in self._loaded and self._running in self._loaded):
             raise RuntimeError(f"{name!r} was called while {self._running!r} was running. Components that run inside each "
-                               "other cannot be staged: loading one would give back the model that is running")
+                               "other cannot be staged unless they are in one group: loading one would give back the "
+                               "model that is running")
         self.activate(name, reserve)
-        self._running = name
+        if self._running is None:
+            self._running = name
         self._depth += 1
 
     def _end(self, release: bool = False) -> None:
@@ -201,33 +229,41 @@ class Stages:
             self._opened = True
 
     def activate(self, name: str, reserve: int = 0) -> None:
-        """Load component `name` if it is not the one that is loaded, giving back the one that was. `reserve` is the VRAM
-        to keep free for a KV cache: a component that is loaded with a smaller reserve is loaded again (unless it is
-        running), because its plan did not leave room for the cache."""
+        """Load component `name` if it is not loaded, giving back the one that was (a group is loaded and given back as a
+        whole). `reserve` is the VRAM to keep free for a KV cache: a component that is loaded with a smaller reserve is
+        loaded again (unless it is running), because its plan did not leave room for the cache."""
         if name not in self.components:
             raise KeyError(f"no component named {name!r}; they are {list(self.components)}")
-        if self._active == name and (reserve <= self._reserved or self._running is not None):
+        if name in self._loaded and (reserve <= self._reserved.get(name, 0) or self._running is not None):
+            self._active = name
             return
         if self._running is not None:
             raise RuntimeError(f"cannot load {name!r} while {self._running!r} is running")
         self._leave()
         self._open()
-        flags = dict(self._flags, reserve_vram=reserve) if reserve else self._flags
-        stage = self.coordinator.stage(name, **flags)
-        model, plan, _handle = stage.__enter__()
-        self._stage, self._active, self._reserved = stage, name, reserve
-        self.plans[name] = plan
+        members = self._group_of.get(name, (name,))
+        if len(members) > 1:
+            stage = self.coordinator.stage_group(members, reserve_vram={name: reserve} if reserve else None)
+            entered = stage.__enter__()
+        else:
+            flags = dict(self._flags, reserve_vram=reserve) if reserve else self._flags
+            stage = self.coordinator.stage(name, **flags)
+            entered = {name: stage.__enter__()}
+        self._stage, self._active, self._loaded = stage, name, members
+        self._reserved = {name: reserve} if reserve else {}
         try:
-            if model is not self.components[name].module:
-                raise RuntimeError(f"the stage of {name!r} gave another model than its placeholder")
-            place_buffers(model, self._kept[name], self.device)
-            tie_parameters(model, self._ties[name])                  # stream_load() fills one name of a tied weight only
+            for member, (model, plan, _handle) in entered.items():
+                self.plans[member] = plan
+                if model is not self.components[member].module:
+                    raise RuntimeError(f"the stage of {member!r} gave another model than its placeholder")
+                place_buffers(model, self._kept[member], self.device)
+                tie_parameters(model, self._ties[member])            # stream_load() fills one name of a tied weight only
         except BaseException:
             self._leave()
             raise
 
     def _leave(self, error=(None, None, None)) -> None:
-        stage, self._stage, self._active, self._reserved = self._stage, None, None, 0
+        stage, self._stage, self._active, self._loaded, self._reserved = self._stage, None, None, (), {}
         if stage is not None:
             stage.__exit__(*error)
 

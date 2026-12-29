@@ -72,7 +72,7 @@ def _early_ram_prefixes(p, path, hw, order, order_file_destination, min_free_ram
 
 @contextmanager
 def stage(build, path, *, key=None, key_map=None, skip_prefixes=(), order=None, order_file_destination=None, overlap=False,
-          pool=None, **plan_kwargs):
+          pool=None, remember=True, **plan_kwargs):
     """Load one model for the `with` block and give its memory back afterwards.
     `build` returns the model on the meta device. `path` is its checkpoint. `plan_kwargs` go to plan().
     The peak GPU memory of the block is remembered under `key` (default: the checkpoint path) and used as 
@@ -85,6 +85,8 @@ def stage(build, path, *, key=None, key_map=None, skip_prefixes=(), order=None, 
     the loading falls inside the measured part of the run.
     `pool` is a pinned pool that outlives the block, which a Coordinator shares among its stages: the plan counts the
     pinned memory the pool holds already, and the pool is not dropped when the block ends.
+    `remember=False` neither measures nor remembers the peak GPU memory of the block: for a stage that is open while
+    another one loads and runs in it (a group of a Coordinator), the peak would include the other model.
     The block gets `(model, plan, handle)`; `handle.final_pass()` frees each block as it runs during the last call.
     The model cannot be used after the block."""
     k = key or str(path)
@@ -108,7 +110,7 @@ def stage(build, path, *, key=None, key_map=None, skip_prefixes=(), order=None, 
         raise
     state = getattr(model, "_trash_panda_state", None)
     loading = state is not None and state.deferred is not None       # the weights are still arriving
-    before = _start_peak() if torch.cuda.is_available() and not loading else None
+    before = _start_peak() if remember and torch.cuda.is_available() and not loading else None
     try:
         yield model, p, handle
         if before is not None:
