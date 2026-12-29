@@ -71,11 +71,9 @@ the speed of the card's memory, so a token is still two to three times that floo
   one it is, because a guess would be wrong in either direction. Supporting them means working out the size of each: a
   linear-attention layer keeps a fixed state, and a compressed cache keeps a latent per token instead of a key and a value. Each
   needs a check against the cache that `transformers` really builds for a real model.
-* **Sliding-window caches checked on more models.** The size of a sliding-window cache was checked against the cache that
-  `transformers` builds on one model, Gemma 3 1B (22 sliding layers and 4 full ones, one sequence, prompts of 100 to 3000
-  tokens). Not checked on a real model: a model whose every layer slides (Mistral), `chunked_attention` layers (Llama 4), layers
-  that share another layer's cache (`dummy`), and more than one sequence in a call (`max_batch` above 1, beams). The size is
-  given for the cache only; the activations of the prefill come on top of it.
+* **Cache layouts not checked on a real model.** Layers that share another layer's cache (`dummy`) and beams are sized but have
+  not been checked against the cache that `transformers` builds. (A model whose every layer slides, `chunked_attention` layers and
+  `max_batch` above 1 are in milestone 11.) The size is given for the cache only; the activations of the prefill come on top of it.
 * **A static cache** (`cache_implementation="static"` with `max_cache_len`, or a `StaticCache` that the wrapper builds and passes
   to `generate()`), which would allocate the room instead of only keeping it free and so make the `max_context` limit hold. It is
   worth doing if a benchmark shows a gain, or if a cache made some other way runs out of VRAM.
@@ -109,6 +107,10 @@ the speed of the card's memory, so a token is still two to three times that floo
 that are single forward passes: text encoders, the denoiser and the VAE. It has these limits:
 
 * **Pipelines without a `model_cpu_offload_seq`** need `order=`, because the order of the components comes from it
+* **A ControlNet that is in `model_index.json`** is staged only when `offload=` names it (it is then grouped with the denoiser by
+  default). The default `offload` leaves it to the normal loading, so it stays on the CPU and fails unless `pipe.to()` moves it
+* **Groups of staged components** (`groups=`, a ControlNet with the denoiser) are loaded together without preloading the next
+  step, and each member keeps its own streaming reserve
 * **`pipe.to(...)` and `enable_model_cpu_offload()` / `enable_sequential_cpu_offload()`** are not supported on a staged
   pipeline: the first moves only the components that are not staged, and the other two raise an error
 
@@ -139,8 +141,7 @@ These apply to both wrappers.
   a small SDXL run (512 x 512, 10 steps) with and without trash-panda, to see whether it installs and runs on
   the CPU or the Apple GPU. Real Mac support, if there is demand, would be a separate piece of work (`mps`, unified memory, fp8 on
   the Apple GPU)
-* **Multi-GPU support**
-* **Tests on more models, GPUs and operating systems** (Linux in particular), with benchmarks published here. `TrashPandaModel` has only been run on Qwen models, and its tests that load a model need `transformers` installed
+* **Tests on more models, GPUs and operating systems** (Linux in particular), with benchmarks published here. `TrashPandaModel` has been run on a handful of models (Qwen, Gemma 3, OLMoE, T5), on one machine, and its tests that load a model need `transformers` installed
 
 ## Reliability
 
@@ -158,7 +159,6 @@ These apply to both wrappers.
 
 ## Adapters and integrations
 
-* **LoRA and LoKr adapters**, and other adapters, on offloaded blocks
 * **A ComfyUI custom node** that loads and runs a model through trash-panda inside a ComfyUI workflow
 
 ## Project
