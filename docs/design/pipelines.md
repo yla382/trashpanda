@@ -52,7 +52,11 @@ order used for "next", not the order of the `co.stage()` calls.
   one. Nothing is prepared for a next step while a group is open, and the peak GPU memory of a member is not remembered
   (`stage(remember=False)`), because it would include the others. Planning the members one after the other gives the same
   speed as one joint plan when each member runs once per step: a byte of VRAM saves the same bytes of streaming whichever model
-  holds it.
+  holds it. A list of ControlNets is a group of the denoiser and every net: the
+  pipeline's `MultiControlNetModel` is an ordinary module with no weights that calls the nets one after the other, and each net is a
+  member of its own (`controlnet_0`, `controlnet_1`), so the nets are loaded once for the call and the sum of their residuals is
+  the one that `diffusers` computes. The members are planned in order, so with too little VRAM for all of them the later nets get
+  the least room and stream their blocks.
 * **A different step than the prepared one** gives the prepared model up (its reads finish first) and loads the asked
   one as `stage()` does. Leaving `with co:` gives up a prepared model nobody asked for.
 

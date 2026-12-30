@@ -82,8 +82,8 @@
 
 ## Milestone 11: Checking what was only tested with stand-ins - Planned
 
-- A real ControlNet checkpoint runs through `staged=` and gives the same output as plain `diffusers`
-- A list of ControlNets (`MultiControlNetModel`) is staged, each net a member of the group with the denoiser
+- A real ControlNet checkpoint runs through `staged=` and gives the same output as plain `diffusers` ✅
+- A list of ControlNets (`MultiControlNetModel`) is staged, each net a member of the group with the denoiser ✅
 - `staged=` takes a Hub repo id as well as a folder
 - A real diffusers model that keeps weights in float32 (a Wan, Flux or SD3 transformer) runs through the wrapper and gives the same output as plain `diffusers`
 - A model whose every layer slides (Mistral) and a model with chunked attention have their cache sized and checked against the cache that `transformers` builds, with `max_batch` above 1

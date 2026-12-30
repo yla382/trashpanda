@@ -79,6 +79,25 @@ grouped with the denoiser by default; `groups=` says otherwise, and `plans={"con
 component's. `staged=` takes a local folder: a repo id is not fetched. A pipeline folder that has the ControlNet in its
 `model_index.json` stages it when `offload=` names it.
 
+### Several ControlNets
+
+Give a list of folders. The pipeline wraps them in a `MultiControlNetModel` itself, as it does with a list in `diffusers`,
+and calls each net in the order of the list:
+
+```python
+pipe = TrashPandaDiffusionPipeline.from_pretrained(
+    StableDiffusionXLControlNetPipeline, "/models/sdxl-base", variant="fp16", compute_dtype="fp16",
+    staged={"controlnet": ["/models/controlnet-canny-sdxl", "/models/controlnet-depth-sdxl"]},
+)
+image = pipe("a raccoon", image=[canny_edges, depth_map], controlnet_conditioning_scale=[0.5, 0.4]).images[0]
+```
+
+Each folder is one staged component, called `controlnet_0`, `controlnet_1`, and so on, in the order of the list: those are the
+names for `plans=` and `groups=`. Every net is in the group of the denoiser by default, so the denoiser and all the nets are
+loaded together, each planned for the VRAM that the ones before it left (the denoiser first). When they do not fit together
+the later nets have little room and stream their blocks from RAM at every step. A list of one folder is still a list
+(`controlnet_0`); a folder that is not in a list is `controlnet`.
+
 ## Options
 
 | Argument | Default | What it is for |
@@ -88,7 +107,7 @@ component's. `staged=` takes a local folder: a repo id is not fetched. A pipelin
 | `plans` | `None` | Arguments of [`stage()`](../reference/stages.md#trash_panda.offload.stage.stage) per component, for example `{"unet": {"max_vram": "3GB"}}` or `{"transformer": {"resident_blocks": 12}}` |
 | `preload` | `{"ram": False, "vram": False}` | What is prepared for the next component while one runs. `vram` loads its GPU blocks into VRAM that is free while the current one runs; it is off by default because that VRAM is the running component's working memory |
 | `offload`, `order` | from `model_cpu_offload_seq` | Which components are staged, and in what order. `order` is needed for a pipeline that has no `model_cpu_offload_seq` |
-| `staged`, `groups` | `None` | A model the pipeline takes as an argument and that is not in `model_index.json` (a ControlNet), and the components that are loaded together. See [a ControlNet](#a-controlnet) |
+| `staged`, `groups` | `None` | A model, or a list of models, that the pipeline takes as an argument and that are not in `model_index.json` (ControlNets), and the components that are loaded together. See [a ControlNet](#a-controlnet) |
 
 Every argument, the errors and the methods of the staged pipeline are in the
 [reference](../reference/diffusers.md).
@@ -119,8 +138,14 @@ Some pipelines decode the image with a VAE that is large at high resolutions. `p
 * A component from `transformers` is prepared by the same code as [`TrashPandaModel`](transformers.md), so one with a
   `quantization_config`, or weights in a format that is not read yet, is refused when the pipeline is built.
 * The staged models are in evaluation mode, as after `from_pretrained()` (a T5 has dropout, which must be off).
+* A pipeline that changes the dtype of a model while it runs is followed: `model.to(torch.float32)` on a staged component sets the
+  dtype of its next load (and its `dtype` answers it at once). SDXL pipelines do this with the VAE: an fp16 VAE overflows, so
+  the pipeline casts it to float32 before the decode and back to float16 after it. A device alone is not followed, and a
+  component that is loaded keeps its weights until it loads again. The first change of a component is reported with a warning,
+  the later ones are not.
 * Components of a pipeline that has no `model_cpu_offload_seq` need `order=`.
-* `pipe.to(...)` moves only the components that are not staged, and warns. `enable_model_cpu_offload()` and
+* `pipe.to(...)` moves only the components that are not staged (and a module that holds staged ones, such as the
+  `MultiControlNetModel` of a list of ControlNets), and warns. `enable_model_cpu_offload()` and
   `enable_sequential_cpu_offload()` raise an error: the staging replaces them.
 * The first run of a component writes its block order next to its weights (`<name>_order.json`), so later runs know it.
 * Some diffusion model pipelines call a model's `generate()` for an optional feature, such as prompt enhancement. They run

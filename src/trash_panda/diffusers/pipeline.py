@@ -142,6 +142,31 @@ def default_groups(components: Mapping[str, Any]) -> List[List[str]]:
     return [denoiser + controls] if denoiser and controls else []
 
 
+def expand_staged(staged: Optional[Mapping[str, Any]]) -> Tuple[Dict[str, Path], Dict[str, List[str]]]:
+    """The staged models by component name, and the arguments that were given as a list.
+
+    `staged` maps the name of an argument of the pipeline to the folder of a model, or to a list of folders (a list of
+    ControlNets: the pipeline wraps them in a `MultiControlNetModel`). A folder is one component of that name; a list is
+    one component for each folder, `name_0`, `name_1`, ... in the order of the list. Returns `({component: folder},
+    {argument: [its components, in order]})`; the second has the arguments that were lists."""
+    folders: Dict[str, Path] = {}
+    lists: Dict[str, List[str]] = {}
+    for name, source in (staged or {}).items():
+        if isinstance(source, (list, tuple)):
+            if not source:
+                raise ValueError(f"staged {name!r} is an empty list: give at least one folder")
+            names = [f"{name}_{i}" for i in range(len(source))]
+            lists[name] = names
+            sources = dict(zip(names, source))
+        else:
+            sources = {name: source}
+        taken = [n for n in sources if n in folders]
+        if taken:
+            raise ValueError(f"staged names {taken} twice (the entries of a list are called {name}_0, {name}_1, ...)")
+        folders.update({n: Path(s) for n, s in sources.items()})
+    return folders, lists
+
+
 def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload: Optional[Sequence[str]] = None,
                       order: Optional[Sequence[str]] = None, plans: Optional[Mapping[str, Mapping[str, Any]]] = None,
                       variant: Optional[str] = None, compute_dtype: Any = "bf16",
@@ -158,12 +183,17 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
 
     `extra` maps a name to the folder of a diffusers model that is not in the pipeline's `model_index.json` and is given to the
     pipeline as an argument of that name (a ControlNet): it is staged as well, built from the `config.json` of its folder,
-    and runs just before the denoiser in the order. Its name is not in `offload`, `order` or the folder's index."""
+    and runs just before the denoiser in the order. Its name is not in `offload`, `order` or the folder's index. A list of
+    folders for one name (a list of ControlNets) is one component for each, called `name_0`, `name_1`, ... (see
+    expand_staged()); they run in that order."""
     folder = Path(folder)
     if not folder.is_dir():
         raise ValueError(f"{folder} is not a folder: only local pipeline folders are read for now")
     index = read_model_index(folder)
-    extra_folders = {name: Path(source) for name, source in (extra or {}).items()}
+    extra_folders, extra_lists = expand_staged(extra)
+    for name in extra_lists:
+        if name in index:
+            raise ValueError(f"staged names {name!r}, which is a component of {folder}: name it in offload= instead")
     for name, source in extra_folders.items():
         if name in index:
             raise ValueError(f"staged names {name!r}, which is a component of {folder}: name it in offload= instead")
@@ -264,8 +294,10 @@ class StagedPipelineMixin:
         """Moves the components that are not staged, and leaves the staged ones where trash-panda puts them."""
         kwargs.pop("silence_dtype_warnings", None)
         staged = self._trash_panda_stages.components
+        placeholders = {id(component.module) for component in staged.values()}
         for name, module in self.components.items():
-            if name not in staged and isinstance(module, nn.Module):
+            # a module that holds staged ones (the `MultiControlNetModel` of a list of ControlNets) has meta weights as well
+            if name not in staged and isinstance(module, nn.Module) and not any(id(m) in placeholders for m in module.modules()):
                 module.to(*args, **kwargs)
         warnings.warn(f"trash-panda: to() moved only the components that are not staged; {list(staged)} run where "
                       "trash-panda puts them", UserWarning, stacklevel=2)
@@ -324,7 +356,10 @@ class TrashPandaDiffusionPipeline:
                   component's working memory, and on a small card the running one then runs out of it)
         staged    {name: folder} of diffusers models that the pipeline takes as an argument and that are not in its
                   `model_index.json`, such as `{"controlnet": "controlnet-canny/"}` (a local folder with `config.json` and
-                  the weights). Each is staged as well and given to the pipeline as `name=`; it runs before the denoiser
+                  the weights). Each is staged as well and given to the pipeline as `name=`; it runs before the denoiser.
+                  A list of folders, `{"controlnet": ["canny/", "depth/"]}`, is given to the pipeline as a list (it wraps
+                  them in a `MultiControlNetModel`); its models are staged as `controlnet_0`, `controlnet_1`, ... (the
+                  names for `plans=` and `groups=`) and run in the order of the list
         groups    sets of staged components that are loaded together, and given back together, because they take turns at
                   every step: `[["unet", "controlnet"]]`. Each one is planned for the VRAM that the ones before it left.
                   Default: a ControlNet (`controlnet`, `controlnet_1`, ...) and the denoiser (`unet`, else `transformer`).
@@ -353,14 +388,19 @@ class TrashPandaDiffusionPipeline:
                 raise ValueError(f"staged names {unknown}, which {pipeline_class.__name__} does not take as arguments")
         components = staged_components(pipeline_class, folder, offload=offload, order=order, plans=plans, variant=variant,
                                        compute_dtype=compute_dtype, device=device, extra=staged)
-        given = [name for name in components if name in kwargs]
+        arguments: Dict[str, Any] = {name: component.module for name, component in components.items()}
+        for argument, names in expand_staged(staged)[1].items():          # a list of models is one argument: the pipeline wraps it
+            missing = [n for n in names if n not in arguments]
+            if missing:
+                raise ValueError(f"staged {argument!r}: {missing} have no safetensors weights")
+            arguments[argument] = [arguments.pop(n) for n in names]
+        given = [name for name in arguments if name in kwargs]
         if given:
             raise ValueError(f"{given} are given as arguments and are staged as well: leave them out of one of them")
         if variant is not None:
             kwargs["variant"] = variant
         kwargs.setdefault("low_cpu_mem_usage", False)       # diffusers wants accelerate for it, and the staged models do not use it
-        pipe = _staged_class(pipeline_class).from_pretrained(
-            str(folder), **{name: component.module for name, component in components.items()}, **kwargs)
+        pipe = _staged_class(pipeline_class).from_pretrained(str(folder), **arguments, **kwargs)
         pipe._trash_panda_stages = Stages(components, ram_preload=preload.get("ram", False),
                                           vram_preload=preload.get("vram", False), device=device,
                                           groups=default_groups(components) if groups is None else groups)

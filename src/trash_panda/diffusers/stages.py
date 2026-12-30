@@ -18,6 +18,7 @@ are on the meta device again, and their kept buffers (see buffers_to_keep()) are
 from __future__ import annotations
 
 import functools
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -126,6 +127,8 @@ class Stages:
         self._stage = None                                 # the stage that is open: the context manager of co.stage()
         self._active: Optional[str] = None                 # the component that was called last and is loaded
         self._loaded: Tuple[str, ...] = ()                 # the components that are loaded: one, or a group
+        self._warned: set = set()                          # the components whose `to(dtype)` was said already
+        self._stale: set = set()                         # loaded components that `to(dtype)` asked to load again in another dtype
         self._reserved: Dict[str, int] = {}                # the VRAM each one's plan keeps free for a KV cache, from a generate() call
         self._running: Optional[str] = None                # the component whose method started the call that is running
         self._depth = 0
@@ -153,7 +156,35 @@ class Stages:
         for method in names:
             setattr(module, method, self._gated(name, getattr(module, method), release=method in RELEASING))
         module._hf_hook = _Placed(self.device)
-        self._wrapped[name] = tuple(names)
+        module.to = self._to_gated(name, module.to)
+        self._wrapped[name] = tuple(names) + ("to",)
+
+    def _to_gated(self, name: str, inner):
+        """`to()` of a component. A pipeline can change the dtype of a model in the middle of a call (diffusers upcasts an fp16
+        SDXL VAE with `vae.to(torch.float32)` just before it decodes, and reads `vae.dtype` to decide). The weights of a staged
+        component come from its plan, not from the placeholder, so the dtype that `to()` was given becomes the dtype of its next
+        load (the `compute_dtype` of its step), and the placeholder follows it. Only a floating dtype that differs from the
+        current one is handled here; any other call goes to the module's own `to()`, as before."""
+        @functools.wraps(inner)
+        def to(*args, **kwargs):
+            dtype = next((a for a in (*args, kwargs.get("dtype")) if isinstance(a, torch.dtype) and a.is_floating_point), None)
+            component = self.components[name]
+            current = parse_dtype(component.options.get("compute_dtype")) or torch.bfloat16
+            if dtype is None or dtype == current:
+                return inner(*args, **kwargs)
+            if name not in self._warned:                   # an SDXL VAE is cast up and back down at every call: say it once
+                self._warned.add(name)
+                warnings.warn(f"trash-panda: {name} is asked to run in {dtype}, not {current}: it loads in the dtype that "
+                              "to() was given from its next load on (this is said once per component)", UserWarning, stacklevel=2)
+            component.options["compute_dtype"] = dtype
+            self.coordinator._step(name).options["compute_dtype"] = dtype
+            self._saved[name] = {k: v.to(dtype) if v.is_floating_point() else v for k, v in self._saved[name].items()}
+            if name in self._loaded:                       # its weights are in use: the next activation loads it again
+                self._stale.add(name)
+                return component.module
+            return inner(*args, **kwargs)
+
+        return to
 
     def _gated(self, name: str, inner, release: bool = False):
         @functools.wraps(inner)
@@ -234,7 +265,8 @@ class Stages:
         loaded again (unless it is running), because its plan did not leave room for the cache."""
         if name not in self.components:
             raise KeyError(f"no component named {name!r}; they are {list(self.components)}")
-        if name in self._loaded and (reserve <= self._reserved.get(name, 0) or self._running is not None):
+        if name in self._loaded and ((reserve <= self._reserved.get(name, 0) and name not in self._stale)
+                                     or self._running is not None):
             self._active = name
             return
         if self._running is not None:
@@ -250,6 +282,7 @@ class Stages:
             stage = self.coordinator.stage(name, **flags)
             entered = {name: stage.__enter__()}
         self._stage, self._active, self._loaded = stage, name, members
+        self._stale -= set(members)
         self._reserved = {name: reserve} if reserve else {}
         try:
             for member, (model, plan, _handle) in entered.items():

@@ -48,7 +48,8 @@ is in that dtype, while a buffer that names its dtype (a rotary `inv_freq`) keep
 float32 as the default dtype, which gives exact values, builds a second one on the meta device the way `transformers` does, and
 gives each floating-point buffer the dtype it has there. A model that cannot be built on the meta device keeps the dtypes it was
 made with, with a warning. A diffusers model is built under the compute dtype as the default dtype, as `from_pretrained` does, and
-nothing is recomputed afterwards.
+nothing is recomputed afterwards. A pipeline that later calls `to(dtype)` on a staged
+model changes the dtype of its next load, not the weights of the placeholder (see the diffusers reference).
 
 ## Weights kept in float32
 
