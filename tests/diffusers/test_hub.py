@@ -1,6 +1,7 @@
 """A pipeline from a folder or from the Hugging Face Hub: which files are fetched, and how the source is told apart."""
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -206,3 +207,97 @@ def test_the_default_client_hands_the_hub_the_escaped_file_names(monkeypatch):
     assert hub._HubClient().list_files("o/p", None, None) == ["a[1].json"]
     assert hub._HubClient().download("o/p", ["a[1].json"], "main", None, None, False) == "/cache/snap"
     assert seen["allow_patterns"] == ["a[[]1].json"] and seen["revision"] == "main" and seen["local_files_only"] is False
+
+
+# -- a repo that holds one model (a ControlNet), and the models of staged=
+
+from trash_panda.diffusers.hub import resolve_model, resolve_staged, select_model_files  # noqa: E402
+
+NET = ["README.md", ".gitattributes", "config.json", "diffusion_pytorch_model.safetensors",
+       "diffusion_pytorch_model.fp16.safetensors", "diffusion_pytorch_model.bin", "images/a.png", "sub/config.json"]
+
+
+def test_a_model_repo_keeps_its_config_and_the_plain_weights_at_the_top():
+    assert select_model_files(NET) == ["config.json", "diffusion_pytorch_model.safetensors"]
+
+
+def test_a_model_repo_with_a_variant_takes_its_weights_and_falls_back_to_plain():
+    assert select_model_files(NET, "fp16") == ["config.json", "diffusion_pytorch_model.fp16.safetensors"]
+    assert select_model_files(NET, "ema") == ["config.json", "diffusion_pytorch_model.safetensors"]
+
+
+def test_a_model_repo_with_shards_takes_the_shards_and_their_index():
+    files = ["config.json", "diffusion_pytorch_model.safetensors.index.json",
+             "diffusion_pytorch_model-00001-of-00002.safetensors", "diffusion_pytorch_model-00002-of-00002.safetensors"]
+    assert select_model_files(files) == sorted(files)
+
+
+def test_a_model_repo_with_only_variants_says_which_to_pass():
+    files = ["config.json", "diffusion_pytorch_model.fp16.safetensors"]
+    with pytest.raises(ValueError, match=r"the repo has only the variants \['fp16'\].*variant="):
+        select_model_files(files)
+
+
+def test_select_files_is_as_before_for_a_pipeline_repo_after_the_split():
+    assert select_files(["model_index.json", "all.safetensors", "unet/config.json", "unet/diffusion_pytorch_model.safetensors"]) == [
+        "model_index.json", "unet/config.json", "unet/diffusion_pytorch_model.safetensors"]
+
+
+def test_resolve_model_fetches_only_the_files_of_the_model(tmp_path):
+    client = FakeHub(NET, tmp_path / "snap")
+    assert resolve_model("owner/net", variant="fp16", client=client) == tmp_path / "snap"
+    assert client.calls[1][2] == ["config.json", "diffusion_pytorch_model.fp16.safetensors"]
+
+
+def test_staged_folders_and_repo_ids_are_resolved_in_the_shape_given(tmp_path):
+    folder = tmp_path / "canny"
+    folder.mkdir()
+    client = FakeHub(NET, tmp_path / "snap")
+    out = resolve_staged({"controlnet": ["owner/depth", folder], "other": "owner/x", "plain": folder}, client=client)
+    assert out == {"controlnet": [tmp_path / "snap", folder], "other": tmp_path / "snap", "plain": folder}
+    assert [c[0] for c in client.calls] == ["list", "download", "list", "download"]
+
+
+def test_a_mapping_has_its_own_revision_and_hub_while_the_pipelines_do_not_reach_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "owner" / "net").mkdir(parents=True)
+    client = FakeHub(NET, tmp_path / "snap")
+    out = resolve_staged({"controlnet": [{"source": "owner/net", "revision": "refs/pr/3", "hub": True, "token": "mine"},
+                                         "owner/net"]}, token="shared", client=client)
+    assert out["controlnet"] == [tmp_path / "snap", Path("owner/net")]          # a folder wins unless hub is True
+    assert client.calls[0] == ("list", "owner/net", "refs/pr/3", "mine")
+    assert len(client.calls) == 2
+
+
+def test_the_shared_arguments_fill_what_a_mapping_leaves_out(tmp_path):
+    client = FakeHub(NET, tmp_path / "snap")
+    resolve_staged({"controlnet": {"source": "owner/net"}}, variant="fp16", token="shared", cache_dir=tmp_path / "c",
+                   local_files_only=False, client=client)
+    assert client.calls[0] == ("list", "owner/net", None, "shared")             # no revision: not the pipeline's
+    assert client.calls[1][2] == ["config.json", "diffusion_pytorch_model.fp16.safetensors"]
+    assert client.calls[1][5] == tmp_path / "c"
+
+
+def test_offline_staged_models_read_the_cache_and_do_not_list(tmp_path):
+    client = FakeHub(NET, tmp_path / "snap")
+    resolve_staged({"controlnet": "owner/net"}, local_files_only=True, client=client)
+    assert [c[0] for c in client.calls] == ["download"] and client.calls[0][6] is True
+
+
+def test_a_mapping_with_an_unknown_key_or_no_source_is_refused(tmp_path):
+    client = FakeHub(NET, tmp_path)
+    with pytest.raises(ValueError, match=r"staged 'controlnet': \['rev'\] are not keys"):
+        resolve_staged({"controlnet": {"source": "o/n", "rev": "x"}}, client=client)
+    with pytest.raises(ValueError, match="needs a 'source'"):
+        resolve_staged({"controlnet": {"revision": "x"}}, client=client)
+    assert client.calls == []
+
+
+def test_an_error_names_the_staged_model(tmp_path):
+    with pytest.raises(ValueError, match=r"staged 'controlnet_1': .*is not a folder or a repo id"):
+        resolve_staged({"controlnet": ["owner/net", tmp_path / "missing" / "a" / "b"]}, client=FakeHub(NET, tmp_path))
+    class Broken(FakeHub):
+        def list_files(self, repo_id, revision, token):
+            raise RuntimeError("404")
+    with pytest.raises(OSError, match=r"staged 'controlnet': could not get owner/net"):
+        resolve_staged({"controlnet": "owner/net"}, client=Broken(NET, tmp_path))

@@ -60,8 +60,8 @@ pipe.release()                          # give everything back now
 
 A ControlNet runs at every step, just before the UNet, and feeds its output into it. Staging the two one after the other would
 load and give back both at every step, so they are a group: the first call of either loads both, each planned for the VRAM
-the other left, and both are given back together. Pass the ControlNet as a folder in `staged=`; it is not given as
-`controlnet=`:
+the other left, and both are given back together. Pass the ControlNet in `staged=`, as a folder or as a Hub repo id; it is
+not given as `controlnet=`:
 
 ```python
 from diffusers import StableDiffusionControlNetPipeline
@@ -76,8 +76,35 @@ image = pipe("a raccoon", image=canny_edges).images[0]
 
 The ControlNet is built from the `_class_name` in its `config.json`, so `pipe.to("cuda")` is not needed. A ControlNet is
 grouped with the denoiser by default; `groups=` says otherwise, and `plans={"controlnet": {...}}` sets its plan like any other
-component's. `staged=` takes a local folder: a repo id is not fetched. A pipeline folder that has the ControlNet in its
-`model_index.json` stages it when `offload=` names it.
+component's. A pipeline folder that has the ControlNet in its `model_index.json` stages it when `offload=` names it.
+
+### A ControlNet from the Hub
+
+`staged=` takes a Hub repo id wherever it takes a folder. The repo is fetched into the Hub's cache (the `config.json` and the
+safetensors weights of the `variant`, nothing else), and a folder that exists wins over a repo id of the same form:
+
+```python
+pipe = TrashPandaDiffusionPipeline.from_pretrained(
+    StableDiffusionXLControlNetPipeline, "/models/sdxl-base", variant="fp16", compute_dtype="fp16",
+    staged={"controlnet": "diffusers/controlnet-canny-sdxl-1.0-small"},
+)
+```
+
+The Hub arguments of `from_pretrained()` that are not about the pipeline's own repo (`token`, `cache_dir`, `local_files_only`,
+`variant`) apply to a staged repo too. `revision` and `hub` do not: a branch of the pipeline's repo means nothing for the
+ControlNet's, so a staged repo is read at its default branch. To choose, give a mapping instead of the string, in a list as well:
+
+```python
+staged={"controlnet": [
+    "diffusers/controlnet-canny-sdxl-1.0-small",                                       # a repo id
+    "/models/controlnet-depth-sdxl",                                                   # a folder
+    {"source": "owner/controlnet-x", "revision": "refs/pr/3", "hub": True},            # its own revision, a repo id for sure
+]}
+```
+
+The keys of a mapping are `source`, `revision`, `hub`, `token`, `cache_dir` and `local_files_only`; a key that is left out is
+the argument of the same name of `from_pretrained()`, except `revision` and `hub`, which are `None`. Each entry of a list is
+resolved by itself, so folders and repo ids mix. The `variant` is the pipeline's for all of them.
 
 ### Several ControlNets
 
@@ -107,7 +134,7 @@ the later nets have little room and stream their blocks from RAM at every step. 
 | `plans` | `None` | Arguments of [`stage()`](../reference/stages.md#trash_panda.offload.stage.stage) per component, for example `{"unet": {"max_vram": "3GB"}}` or `{"transformer": {"resident_blocks": 12}}` |
 | `preload` | `{"ram": False, "vram": False}` | What is prepared for the next component while one runs. `vram` loads its GPU blocks into VRAM that is free while the current one runs; it is off by default because that VRAM is the running component's working memory |
 | `offload`, `order` | from `model_cpu_offload_seq` | Which components are staged, and in what order. `order` is needed for a pipeline that has no `model_cpu_offload_seq` |
-| `staged`, `groups` | `None` | A model, or a list of models, that the pipeline takes as an argument and that are not in `model_index.json` (ControlNets), and the components that are loaded together. See [a ControlNet](#a-controlnet) |
+| `staged`, `groups` | `None` | A model (a folder or a Hub repo id), or a list of them, that the pipeline takes as an argument and that are not in `model_index.json` (ControlNets), and the components that are loaded together. See [a ControlNet](#a-controlnet) |
 
 Every argument, the errors and the methods of the staged pipeline are in the
 [reference](../reference/diffusers.md).

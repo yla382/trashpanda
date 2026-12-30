@@ -192,3 +192,43 @@ def test_a_net_without_weights_is_refused_by_name(two_nets, tmp_path):
     with pytest.warns(UserWarning, match="controlnet_1 is left to the normal loading"):
         with pytest.raises(ValueError, match=r"staged 'controlnet': \['controlnet_1'\] have no safetensors weights"):
             make(two_nets, staged={"controlnet": [two_nets.net_paths[0], empty]})
+
+
+# -- a Hub repo id in staged= -----------------------------------------------------------------------------------------------
+
+class NetHub:
+    """Stands in for the Hub: every repo is `snapshot`, and what was asked is kept."""
+
+    def __init__(self, snapshot):
+        self.snapshot, self.calls = snapshot, []
+
+    def list_files(self, repo_id, revision, token):
+        self.calls.append(("list", repo_id, revision, token))
+        return ["README.md", "config.json", "diffusion_pytorch_model.safetensors", "diffusion_pytorch_model.bin"]
+
+    def download(self, repo_id, files, revision, token, cache_dir, local_files_only):
+        self.calls.append(("download", repo_id, files, revision, local_files_only))
+        return str(self.snapshot)
+
+
+def test_a_repo_id_and_a_folder_in_one_list_give_the_reference_output(two_nets, monkeypatch):
+    from trash_panda.diffusers import hub
+    hub_client = NetHub(two_nets.net_paths[0])
+    monkeypatch.setattr(hub, "_default_client", lambda: hub_client)
+    pipe = make(two_nets, staged={"controlnet": ["owner/canny", {"source": two_nets.net_paths[1]}]}, revision="pipeline-branch")
+    inputs = torch.randn(3, 16)
+    assert torch.allclose(pipe(inputs), reference(two_nets, inputs), atol=1e-5)
+    assert [call[0] for call in hub_client.calls] == ["list", "download"]
+    assert hub_client.calls[1][2] == ["config.json", "diffusion_pytorch_model.safetensors"]
+    assert hub_client.calls[0][2] is None                                         # the pipeline's revision does not reach it
+
+
+def test_a_repo_id_that_cannot_be_got_names_the_staged_model(two_nets, monkeypatch):
+    from trash_panda.diffusers import hub
+
+    class Down(NetHub):
+        def list_files(self, repo_id, revision, token):
+            raise RuntimeError("offline")
+    monkeypatch.setattr(hub, "_default_client", lambda: Down(two_nets.net_paths[0]))
+    with pytest.raises(OSError, match="staged 'controlnet_0': could not get owner/canny"):
+        make(two_nets, staged={"controlnet": ["owner/canny", two_nets.net_paths[1]]})

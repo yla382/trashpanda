@@ -32,7 +32,7 @@ from ..common.prepare import prepare_model
 from ..common.weights import find_weights
 from ..offload.formats import parse_dtype
 from ..transformers import TrashPandaModel
-from .hub import resolve_source
+from .hub import resolve_source, resolve_staged
 from .renames import diffusers_renames
 from .stages import Component, Stages
 from .weights import read_model_index, read_pipeline_class_name
@@ -198,7 +198,7 @@ def staged_components(pipeline_class: type, folder: Union[str, Path], *, offload
         if name in index:
             raise ValueError(f"staged names {name!r}, which is a component of {folder}: name it in offload= instead")
         if not source.is_dir():
-            raise ValueError(f"staged {name!r}: {source} is not a folder: only local folders are read for now")
+            raise ValueError(f"staged {name!r}: {source} is not a folder (from_pretrained() fetches a repo id; here a folder is needed)")
     plans = {name: dict(options) for name, options in (plans or {}).items()}
     for what, names in (("order", order or ()), ("offload", offload or ()), ("plans", plans)):
         unknown = [n for n in names if n not in index and n not in extra_folders]
@@ -330,7 +330,7 @@ class TrashPandaDiffusionPipeline:
     def from_pretrained(cls, pipeline_class: Optional[type] = None, source: Union[None, str, Path] = None, *,
                         offload: Optional[Sequence[str]] = None,
                         order: Optional[Sequence[str]] = None, plans: Optional[Mapping[str, Mapping[str, Any]]] = None,
-                        preload: Optional[Mapping[str, bool]] = None, staged: Optional[Mapping[str, Union[str, Path]]] = None,
+                        preload: Optional[Mapping[str, bool]] = None, staged: Optional[Mapping[str, Any]] = None,
                         groups: Optional[Sequence[Sequence[str]]] = None, variant: Optional[str] = None,
                         compute_dtype: Any = "bf16", device: Union[None, str, torch.device] = None,
                         hub: Optional[bool] = None, revision: Optional[str] = None, token: Optional[str] = None,
@@ -354,12 +354,17 @@ class TrashPandaDiffusionPipeline:
                   default. `ram` reads its RAM tier into memory early (slow on a SATA drive, see the measurements),
                   `vram` loads its GPU blocks early into VRAM that is free (off by default: that VRAM is the running
                   component's working memory, and on a small card the running one then runs out of it)
-        staged    {name: folder} of diffusers models that the pipeline takes as an argument and that are not in its
-                  `model_index.json`, such as `{"controlnet": "controlnet-canny/"}` (a local folder with `config.json` and
-                  the weights). Each is staged as well and given to the pipeline as `name=`; it runs before the denoiser.
-                  A list of folders, `{"controlnet": ["canny/", "depth/"]}`, is given to the pipeline as a list (it wraps
-                  them in a `MultiControlNetModel`); its models are staged as `controlnet_0`, `controlnet_1`, ... (the
-                  names for `plans=` and `groups=`) and run in the order of the list
+        staged    {name: model} of diffusers models that the pipeline takes as an argument and that are not in its
+                  `model_index.json`, such as `{"controlnet": "controlnet-canny/"}`. A model is a folder with `config.json`
+                  and the weights, or a Hub repo id (`"diffusers/controlnet-canny-sdxl-1.0"`, fetched into the Hub's cache,
+                  the files that are needed only; a folder that exists wins), or a mapping with more:
+                  `{"source": "owner/name", "revision": "refs/pr/3", "hub": True}` (keys: source, revision, hub, token,
+                  cache_dir, local_files_only). A key a mapping leaves out is the argument of the same name here, except
+                  `revision` and `hub`, which are the pipeline's own: they are None for a staged model (the default branch).
+                  `variant` is the pipeline's. Each model is staged as well and given to the pipeline as `name=`; it runs
+                  before the denoiser. A list, `{"controlnet": ["canny/", "owner/depth"]}`, is given to the pipeline as a
+                  list (it wraps them in a `MultiControlNetModel`); its models are staged as `controlnet_0`,
+                  `controlnet_1`, ... (the names for `plans=` and `groups=`) and run in the order of the list
         groups    sets of staged components that are loaded together, and given back together, because they take turns at
                   every step: `[["unet", "controlnet"]]`. Each one is planned for the VRAM that the ones before it left.
                   Default: a ControlNet (`controlnet`, `controlnet_1`, ...) and the denoiser (`unet`, else `transformer`).
@@ -386,6 +391,7 @@ class TrashPandaDiffusionPipeline:
             unknown = [name for name in (staged or {}) if name not in accepted]
             if unknown:
                 raise ValueError(f"staged names {unknown}, which {pipeline_class.__name__} does not take as arguments")
+        staged = resolve_staged(staged, variant=variant, token=token, cache_dir=cache_dir, local_files_only=local_files_only)
         components = staged_components(pipeline_class, folder, offload=offload, order=order, plans=plans, variant=variant,
                                        compute_dtype=compute_dtype, device=device, extra=staged)
         arguments: Dict[str, Any] = {name: component.module for name, component in components.items()}
