@@ -80,15 +80,15 @@
 - A repo id with `local_files_only=True` loads a cached snapshot that lacks files the wrappers never fetch (`.gitattributes`, `README.md`) ✅
 - ControlNet, and other components nested inside a component, run in a staged pipeline next to the diffusion model ✅
 
-## Milestone 11: Checking what was only tested with stand-ins - Planned
+## Milestone 11: Checking what was only tested with stand-ins (0.4.17 to 0.4.18) - Completed
 
 - A real ControlNet checkpoint runs through `staged=` and gives the same output as plain `diffusers` ✅
 - A list of ControlNets (`MultiControlNetModel`) is staged, each net a member of the group with the denoiser ✅
 - `staged=` takes a Hub repo id as well as a folder ✅
-- A real diffusers model that keeps weights in float32 (a Wan, Flux or SD3 transformer) runs through the wrapper and gives the same output as plain `diffusers`
-- A model whose every layer slides (Mistral) and a model with chunked attention have their cache sized and checked against the cache that `transformers` builds, with `max_batch` above 1
-- A mixture-of-experts model with bf16 files, and a converter that splits (`Chunk` or `Split`), load through the real library
-- A real model runs on the CPU with no CUDA, on this machine
+- A real diffusers model that keeps weights in float32 (a Wan, Flux or SD3 transformer) runs through the wrapper and gives the same output as plain `diffusers` ✅
+- A model whose every layer slides (Mistral) and a model with chunked attention have their cache sized and checked against the cache that `transformers` builds, with `max_batch` above 1 ✅
+- A mixture-of-experts model with bf16 files, and a converter that splits (`Chunk` or `Split`), load through the real library ✅
+- A real model runs on the CPU with no CUDA, on this machine ✅
 
 ## Milestone 12: Two GPUs and adapters - Planned
 
